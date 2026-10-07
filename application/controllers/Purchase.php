@@ -3998,6 +3998,10 @@ class Purchase extends MY_Controller
         );
 
         if (!($result['ok'] ?? false)) {
+            if (($result['code'] ?? '') === 'DEFICIT_RESOLUTION_REQUIRED') {
+                $this->output->set_status_header(409)->set_content_type('application/json')->set_output(json_encode($result));
+                return;
+            }
             $this->jsonError((string)($result['message'] ?? 'Gagal memproses receipt purchase.'), 422);
             return;
         }
@@ -4246,6 +4250,7 @@ class Purchase extends MY_Controller
         $payload = $this->requestPayload();
         $purchaseOrderId = (int)($payload['purchase_order_id'] ?? 0);
         $newStatus = strtoupper(trim((string)($payload['status'] ?? '')));
+        $deficitResolutionChoices = is_array($payload['deficit_resolution_choices'] ?? null) ? $payload['deficit_resolution_choices'] : [];
 
         if ($purchaseOrderId <= 0 || $newStatus === '') {
             $this->jsonError('purchase_order_id dan status wajib diisi.', 422);
@@ -4259,7 +4264,8 @@ class Purchase extends MY_Controller
                 $purchaseOrderId,
                 $newStatus,
                 (int)($this->current_user['id'] ?? 0),
-                (string)$this->input->ip_address()
+                (string)$this->input->ip_address(),
+                $deficitResolutionChoices
             );
         } catch (Throwable $e) {
             log_message('error', 'PO status update failed for PO ' . $purchaseOrderId . ', user ' . (int)($this->current_user['id'] ?? 0) . ': ' . $e->getMessage());
@@ -4269,6 +4275,10 @@ class Purchase extends MY_Controller
             $this->db->db_debug = $dbDebugBefore;
         }
         if (!($result['ok'] ?? false)) {
+            if (($result['code'] ?? '') === 'DEFICIT_RESOLUTION_REQUIRED') {
+                $this->output->set_status_header(409)->set_content_type('application/json')->set_output(json_encode($result));
+                return;
+            }
             $this->jsonError((string)($result['message'] ?? 'Gagal update status purchase order.'), 422);
             return;
         }
@@ -4338,14 +4348,22 @@ class Purchase extends MY_Controller
             return;
         }
 
-        if ($targetStatus !== '' && $currentStatus !== '' && $targetStatus !== $currentStatus) {
+        $statusNeedsSync = $targetStatus !== ''
+            && (($currentStatus !== '' && $targetStatus !== $currentStatus) || in_array($targetStatus, ['RECEIVED', 'PAID'], true));
+        if ($statusNeedsSync) {
+            $deficitResolutionChoices = is_array($header['deficit_resolution_choices'] ?? null) ? $header['deficit_resolution_choices'] : [];
             $statusResult = $this->Purchase_model->update_order_status(
                 $purchaseOrderId,
                 $targetStatus,
                 (int)($this->current_user['id'] ?? 0),
-                (string)$this->input->ip_address()
+                (string)$this->input->ip_address(),
+                $deficitResolutionChoices
             );
             if (!($statusResult['ok'] ?? false)) {
+                if (($statusResult['code'] ?? '') === 'DEFICIT_RESOLUTION_REQUIRED') {
+                    $this->output->set_status_header(409)->set_content_type('application/json')->set_output(json_encode($statusResult));
+                    return;
+                }
                 $this->jsonError('Data PO tersimpan, tetapi ubah status gagal: ' . (string)($statusResult['message'] ?? 'error'), 422);
                 return;
             }

@@ -274,7 +274,30 @@ body {
     top: 0 !important;
     left: 0 !important;
     height: 100vh !important;
+    height: 100dvh !important;
     z-index: 1100 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+}
+
+#layout-menu > .menu-inner {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    block-size: auto !important;
+    overflow-x: hidden !important;
+    overflow-y: auto !important;
+    overscroll-behavior-y: contain;
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
+    padding-bottom: max(.75rem, env(safe-area-inset-bottom)) !important;
+}
+
+#layout-menu > .app-brand,
+#layout-menu > .sb-user-card,
+#layout-menu > .menu-inner-shadow {
+    flex: 0 0 auto;
 }
 
 .layout-page {

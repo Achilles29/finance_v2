@@ -110,13 +110,57 @@ class ComponentLotManager
         }
 
         $sourceTable = $this->nullableString($payload['source_table'] ?? null);
-        if ($sourceTable === null || !file_exists(APPPATH . 'libraries/InventoryDeficitService.php')) {
-            return $result;
+        if ($sourceTable === null) {
+            return ['ok' => false, 'message' => 'Inbound component ditandai untuk menyelesaikan defisit tetapi referensi source_table tidak tersedia.'];
+        }
+        if (!file_exists(APPPATH . 'libraries/InventoryDeficitService.php')) {
+            return ['ok' => false, 'message' => 'Inbound component dibatalkan: service penyelesaian defisit tidak tersedia.'];
         }
 
         $this->ci->load->library('InventoryDeficitService');
         if (!$this->ci->inventorydeficitservice->isReady()) {
-            return $result;
+            return ['ok' => false, 'message' => 'Inbound component dibatalkan: schema penyelesaian defisit belum siap; tidak ada defisit yang dibiarkan terbuka diam-diam.'];
+        }
+
+        $resolutionMode = strtoupper(trim((string)($payload['deficit_resolution_mode'] ?? '')));
+        if (!empty($payload['require_deficit_resolution_choice'])) {
+            $preview = $this->ci->inventorydeficitservice->previewInboundDeficits([
+                'stock_domain' => 'COMPONENT',
+                'deficit_date' => $receiptDate,
+                'location_scope' => $locationType,
+                'division_id' => $divisionId,
+                'component_id' => $componentId,
+                'content_uom_id' => $uomId,
+                'label' => (string)($payload['deficit_display_label'] ?? ''),
+            ]);
+            if (!($preview['ok'] ?? false)) {
+                return $preview;
+            }
+            $identityKey = (string)($preview['identity_key'] ?? '');
+            $choices = (array)($payload['deficit_resolution_choices'] ?? []);
+            $resolutionMode = strtoupper(trim((string)($choices[$identityKey] ?? $resolutionMode)));
+            if (!empty($preview['deficits']) && $resolutionMode === '') {
+                return [
+                    'ok' => false,
+                    'code' => 'DEFICIT_RESOLUTION_REQUIRED',
+                    'message' => 'Stok component memiliki defisit terbuka. Pilih cara penyelesaiannya sebelum batch diposting.',
+                    'deficits' => $preview['deficits'],
+                    'identity_key' => $identityKey,
+                    'identity' => [
+                        'component_id' => $componentId,
+                        'label' => (string)($payload['deficit_display_label'] ?? ''),
+                    ],
+                ];
+            }
+            if (empty($preview['deficits'])) {
+                $resolutionMode = 'CLOSE_ONLY';
+            }
+        }
+        if ($resolutionMode === '') {
+            $resolutionMode = 'CLOSE_ONLY';
+        }
+        if (!in_array($resolutionMode, ['CONSUME_INBOUND', 'CLOSE_ONLY'], true)) {
+            return ['ok' => false, 'message' => 'Pilihan penyelesaian defisit component tidak valid.'];
         }
 
         $settlement = $this->ci->inventorydeficitservice->settle([
@@ -127,6 +171,7 @@ class ComponentLotManager
             'component_id' => $componentId,
             'content_uom_id' => $uomId,
             'qty_available' => $qtyIn,
+            'resolution_mode' => $resolutionMode,
             'estimated_unit_cost' => $unitCost,
             'source_module' => (string)($payload['source_module'] ?? 'PRODUCTION_BATCH'),
             'source_table' => $sourceTable,

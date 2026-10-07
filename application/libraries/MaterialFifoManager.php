@@ -133,13 +133,63 @@ class MaterialFifoManager
         }
 
         $sourceTable = $this->nullableString($payload['source_table'] ?? null);
-        if ($sourceTable === null || !file_exists(APPPATH . 'libraries/InventoryDeficitService.php')) {
-            return $result;
+        if ($sourceTable === null) {
+            return ['ok' => false, 'message' => 'Inbound material ditandai untuk menyelesaikan defisit tetapi referensi source_table tidak tersedia.'];
+        }
+        if (!file_exists(APPPATH . 'libraries/InventoryDeficitService.php')) {
+            return ['ok' => false, 'message' => 'Inbound material dibatalkan: service penyelesaian defisit tidak tersedia.'];
         }
 
         $this->ci->load->library('InventoryDeficitService');
         if (!$this->ci->inventorydeficitservice->isReady()) {
-            return $result;
+            return ['ok' => false, 'message' => 'Inbound material dibatalkan: schema penyelesaian defisit belum siap; tidak ada defisit yang dibiarkan terbuka diam-diam.'];
+        }
+
+        $resolutionMode = strtoupper(trim((string)($payload['deficit_resolution_mode'] ?? '')));
+        if (!empty($payload['require_deficit_resolution_choice'])) {
+            $preview = $this->ci->inventorydeficitservice->previewInboundDeficits([
+                'stock_domain' => 'MATERIAL',
+                'deficit_date' => $receiptDate,
+                'location_scope' => $identity['location_scope'],
+                'division_id' => $identity['division_id'],
+                'destination_type' => $identity['destination_type'],
+                'item_id' => $identity['item_id'],
+                'material_id' => $identity['material_id'],
+                'buy_uom_id' => $identity['buy_uom_id'],
+                'content_uom_id' => $identity['content_uom_id'],
+                'profile_key' => $identity['profile_key'],
+                'label' => (string)($payload['deficit_display_label'] ?? ''),
+            ]);
+            if (!($preview['ok'] ?? false)) {
+                return $preview;
+            }
+            $identityKey = (string)($preview['identity_key'] ?? '');
+            $choices = (array)($payload['deficit_resolution_choices'] ?? []);
+            $resolutionMode = strtoupper(trim((string)($choices[$identityKey] ?? $resolutionMode)));
+            if (!empty($preview['deficits']) && $resolutionMode === '') {
+                return [
+                    'ok' => false,
+                    'code' => 'DEFICIT_RESOLUTION_REQUIRED',
+                    'message' => 'Stok bahan baku memiliki defisit terbuka. Pilih cara penyelesaiannya sebelum receipt/fulfillment diposting.',
+                    'deficits' => $preview['deficits'],
+                    'identity_key' => $identityKey,
+                    'identity' => [
+                        'material_id' => $identity['material_id'],
+                        'item_id' => $identity['item_id'],
+                        'profile_key' => $identity['profile_key'],
+                        'label' => (string)($payload['deficit_display_label'] ?? ''),
+                    ],
+                ];
+            }
+            if (empty($preview['deficits'])) {
+                $resolutionMode = 'CLOSE_ONLY';
+            }
+        }
+        if ($resolutionMode === '') {
+            $resolutionMode = 'CLOSE_ONLY';
+        }
+        if (!in_array($resolutionMode, ['CONSUME_INBOUND', 'CLOSE_ONLY'], true)) {
+            return ['ok' => false, 'message' => 'Pilihan penyelesaian defisit bahan baku tidak valid.'];
         }
 
         $settlement = $this->ci->inventorydeficitservice->settle([
@@ -154,6 +204,7 @@ class MaterialFifoManager
             'content_uom_id' => $identity['content_uom_id'],
             'profile_key' => $identity['profile_key'],
             'qty_available' => $qtyIn,
+            'resolution_mode' => $resolutionMode,
             'estimated_unit_cost' => max(0, round((float)($payload['unit_cost'] ?? 0), 6)),
             'source_module' => (string)($payload['source_module'] ?? 'INVENTORY_RECEIPT'),
             'source_table' => $sourceTable,
@@ -169,6 +220,79 @@ class MaterialFifoManager
         $result['data'] = is_array($result['data'] ?? null) ? $result['data'] : [];
         $result['data']['deficit_settlement'] = $settlement;
         return $result;
+    }
+
+    public function consumeSettledInboundDeficit(array $payload): array
+    {
+        $settlement = (array)($payload['deficit_settlement'] ?? []);
+        $qty = round((float)($settlement['settled_qty'] ?? 0), 4);
+        if (($settlement['resolution_mode'] ?? '') !== 'CONSUME_INBOUND' || $qty <= 0.0001) {
+            return ['ok' => true, 'consumed_qty' => 0.0];
+        }
+        if (!$this->ci->db->trans_active()) {
+            return ['ok' => false, 'message' => 'Pengurangan inbound defisit wajib berada dalam transaksi sumber.'];
+        }
+        $this->ci->load->library('InventoryLedger');
+        $identity = (array)($payload['identity'] ?? []);
+        $sourceTable = trim((string)($payload['source_table'] ?? ''));
+        $sourceId = (int)($payload['source_id'] ?? 0);
+        $sourceLineId = (int)($payload['source_line_id'] ?? 0);
+        $date = (string)($payload['movement_date'] ?? '');
+        $factor = max(0.000001, (float)($payload['content_per_buy'] ?? 1));
+        if ($sourceTable === '' || $sourceId <= 0 || $date === '') {
+            return ['ok' => false, 'message' => 'Referensi movement pengurangan inbound defisit tidak lengkap.'];
+        }
+
+        $issue = $this->consumeDivisionUsage([
+            'issue_date' => $date,
+            'division_id' => $identity['division_id'] ?? null,
+            'destination_type' => $identity['destination_type'] ?? '',
+            'item_id' => $identity['item_id'] ?? null,
+            'material_id' => $identity['material_id'] ?? null,
+            'buy_uom_id' => $identity['buy_uom_id'] ?? null,
+            'content_uom_id' => $identity['content_uom_id'] ?? null,
+            'profile_key' => $identity['profile_key'] ?? null,
+            'qty_content_out' => $qty,
+            'strict_profile_fifo' => true,
+            'source_module' => 'INVENTORY_DEFICIT_SETTLEMENT',
+            'source_table' => 'inv_deficit_inbound_' . $sourceTable,
+            'source_id' => $sourceId,
+            'source_line_id' => $sourceLineId ?: null,
+            'notes' => 'Pemakaian stok masuk untuk menutup defisit; settlement #' . (int)($settlement['settlements'][0]['id'] ?? 0),
+        ]);
+        if (!($issue['ok'] ?? false) || round((float)($issue['data']['issued_qty'] ?? 0), 4) + 0.0001 < $qty) {
+            return ['ok' => false, 'message' => (string)($issue['message'] ?? 'FIFO tidak dapat mengeluarkan seluruh kuantitas penutup defisit.')];
+        }
+        $ledger = $this->ci->inventoryledger->post([
+            'manage_transaction' => false,
+            'movement_date' => $date,
+            'movement_scope' => 'DIVISION',
+            'division_id' => $identity['division_id'] ?? null,
+            'destination_type' => $identity['destination_type'] ?? '',
+            'movement_type' => 'USAGE_OUT',
+            'ref_table' => $sourceTable,
+            'ref_id' => $sourceId,
+            'item_id' => $identity['item_id'] ?? null,
+            'material_id' => $identity['material_id'] ?? null,
+            'buy_uom_id' => $identity['buy_uom_id'] ?? null,
+            'content_uom_id' => $identity['content_uom_id'] ?? null,
+            'qty_buy_delta' => -round($qty / $factor, 4),
+            'qty_content_delta' => -$qty,
+            'profile_key' => $identity['profile_key'] ?? null,
+            'profile_name' => $payload['profile_name'] ?? null,
+            'profile_brand' => $payload['profile_brand'] ?? null,
+            'profile_description' => $payload['profile_description'] ?? null,
+            'profile_content_per_buy' => $factor,
+            'profile_buy_uom_code' => $payload['profile_buy_uom_code'] ?? null,
+            'profile_content_uom_code' => $payload['profile_content_uom_code'] ?? null,
+            'unit_cost' => (float)($issue['data']['avg_unit_cost'] ?? 0),
+            'notes' => 'Stok masuk dipakai untuk menutup defisit FIFO terdahulu.',
+            'created_by' => $payload['created_by'] ?? null,
+        ]);
+        if (!($ledger['ok'] ?? false)) {
+            return $ledger;
+        }
+        return ['ok' => true, 'consumed_qty' => $qty, 'issue' => $issue['data'] ?? [], 'movement' => $ledger];
     }
 
     public function transferWarehouseToDivision(array $payload): array
@@ -784,11 +908,14 @@ class MaterialFifoManager
             $result,
             [
                 'resolve_open_deficit' => true,
+                'require_deficit_resolution_choice' => !empty($payload['require_deficit_resolution_choice']),
+                'deficit_resolution_choices' => (array)($payload['deficit_resolution_choices'] ?? []),
+                'deficit_display_label' => (string)($payload['deficit_display_label'] ?? ''),
                 'unit_cost' => $qtyNeed > 0 ? round($totalCost / $qtyNeed, 6) : 0.0,
-                'source_module' => 'INVENTORY_TRANSFER',
-                'source_table' => 'inv_material_fifo_issue_log',
-                'source_id' => $issueId,
-                'source_line_id' => null,
+                'source_module' => (string)($payload['source_module'] ?? 'INVENTORY_TRANSFER'),
+                'source_table' => (string)($payload['source_table'] ?? 'inv_material_fifo_issue_log'),
+                'source_id' => $this->nullableInt($payload['source_id'] ?? $issueId),
+                'source_line_id' => $this->nullableInt($payload['source_line_id'] ?? null),
                 'created_by' => $this->nullableInt($payload['created_by'] ?? null),
             ],
             $targetDeficitIdentity,

@@ -4,6 +4,7 @@ $poSrTabs = [
   ['key' => 'purchase-order', 'label' => 'Purchase Order', 'hint' => 'Monitoring', 'url' => site_url('purchase-orders')],
   ['key' => 'store-request', 'label' => 'Store Request', 'hint' => 'Fulfillment', 'url' => site_url('store-requests')],
   ['key' => 'division-po-sr', 'label' => 'PO / SR Divisi', 'hint' => 'Review', 'url' => site_url('procurement/division-po-sr')],
+  ['key' => 'division-stock-review', 'label' => 'Audit Konfirmasi Stok', 'hint' => 'Bukti', 'url' => site_url('procurement/division-po-sr/stock-review-report'), 'purchase_only' => true],
   ['key' => 'log-purchase', 'label' => 'Log Purchase', 'hint' => 'Histori', 'url' => site_url('purchase-orders/logs')],
   ['key' => 'report-purchase', 'label' => 'Laporan Purchase', 'hint' => 'Ringkasan', 'url' => site_url('purchase-orders/report')],
   ['key' => 'report-sr', 'label' => 'Laporan SR', 'hint' => 'Realisasi', 'url' => site_url('store-requests/report'), 'page' => 'procurement.sr_report.index'],
@@ -69,6 +70,7 @@ $poSrTabs = [
   <span class="po-sr-nav-label">Purchase</span>
   <div class="po-sr-nav-list" role="list">
   <?php foreach ($poSrTabs as $tab): ?>
+    <?php if (!empty($tab['purchase_only']) && empty($is_purchase_scope)) { continue; } ?>
     <?php if (!empty($tab['page']) && empty($user_perms[$tab['page']]['can_view']) && empty($current_user['is_superadmin'])) { continue; } ?>
     <?php $isActive = $poSrActive === $tab['key']; ?>
     <a href="<?php echo html_escape((string)$tab['url']); ?>" class="po-sr-nav-link <?php echo $isActive ? 'is-active' : ''; ?>"<?php echo $isActive ? ' aria-current="page"' : ''; ?>>

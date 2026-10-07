@@ -3,7 +3,11 @@ $months = [
   '01'=>'Januari','02'=>'Februari','03'=>'Maret','04'=>'April','05'=>'Mei','06'=>'Juni',
   '07'=>'Juli','08'=>'Agustus','09'=>'September','10'=>'Oktober','11'=>'November','12'=>'Desember'
 ];
-$selectedMonth = (string)($selected_month ?? date('m'));
+$selectedMonthNumber = (int)($selected_month ?? date('m'));
+if ($selectedMonthNumber < 1 || $selectedMonthNumber > 12) {
+  $selectedMonthNumber = (int)date('m');
+}
+$selectedMonth = sprintf('%02d', $selectedMonthNumber);
 $selectedYear = (string)($selected_year ?? date('Y'));
 $employees = $employees ?? [];
 $scheduleMap = $schedule_map ?? [];
@@ -95,7 +99,7 @@ $buildQuery = static function (array $overrides = []) use ($selectedMonth, $sele
 <div class="card border-0 shadow-sm mb-3"><div class="card-body">
   <form method="get" action="<?php echo site_url('attendance/schedules-v2'); ?>" class="row g-2 align-items-end">
     <input type="hidden" name="tab" value="<?php echo html_escape((string)$scheduleTab); ?>">
-    <div class="col-6 col-md-2"><label class="form-label">Bulan</label><select name="month" class="form-select"><?php foreach($months as $k=>$v): ?><option value="<?php echo $k; ?>" <?php echo $selectedMonth===$k?'selected':''; ?>><?php echo html_escape($v); ?></option><?php endforeach; ?></select></div>
+    <div class="col-6 col-md-2"><label class="form-label">Bulan</label><select name="month" class="form-select"><?php foreach($months as $k=>$v): ?><option value="<?php echo $k; ?>" <?php echo $selectedMonthNumber === (int)$k ? 'selected' : ''; ?>><?php echo html_escape($v); ?></option><?php endforeach; ?></select></div>
     <div class="col-6 col-md-2"><label class="form-label">Tahun</label><input type="number" name="year" min="2000" max="2100" class="form-control" value="<?php echo html_escape($selectedYear); ?>"></div>
     <div class="col-12 col-md-2"><button type="submit" class="btn btn-primary w-100">Tampilkan</button></div>
     <?php if ($scheduleTab === 'grid'): ?>

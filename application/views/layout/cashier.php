@@ -200,6 +200,7 @@ $globalNotifierConfig = [
             </div>
             <div class="cashier-stage-note"></div>
             <div class="d-flex flex-wrap justify-content-end align-items-center gap-2">
+              <?php if ($_isSuper): ?><?php $this->load->view('layout/admin_inbox_bell', get_defined_vars()); ?><?php endif; ?>
               <?php if ($activeSession): ?>
                 <span class="cashier-topbar-chip">
                   <i class="ri-store-2-line"></i>

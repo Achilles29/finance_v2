@@ -221,9 +221,10 @@ if (!function_exists('finance_dreq_status_badge')) {
         : 'Pegawai divisi membuat dan mengelola pengajuan untuk divisinya sendiri sebelum diverifikasi purchase.'; ?>
     </small>
   </div>
-  <?php if ($canCreate): ?>
-    <a href="<?php echo site_url('procurement/division-po-sr/create'); ?>" class="btn btn-primary"><i class="ri ri-add-line me-1"></i>Buat Pengajuan</a>
-  <?php endif; ?>
+  <div class="d-flex flex-wrap gap-2">
+  <?php if ($isPurchaseScope && $canVerify): ?><a href="<?php echo site_url('procurement/division-po-sr/stock-review-report'); ?>" class="btn btn-outline-secondary">Audit Konfirmasi Stok</a><?php endif; ?>
+  <?php if ($canCreate): ?><a href="<?php echo site_url('procurement/division-po-sr/create'); ?>" class="btn btn-primary"><i class="ri ri-add-line me-1"></i>Buat Pengajuan</a><?php endif; ?>
+  </div>
 </div>
 
 <?php $this->load->view('purchase/_po_sr_tabs', ['po_sr_active' => 'division-po-sr']); ?>

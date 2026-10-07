@@ -570,6 +570,58 @@ class Procurement extends MY_Controller
         } finally { $this->db->db_debug = $dbDebugBefore; }
     }
 
+    public function division_po_sr_employee_search()
+    {
+        $scope = $this->divisionPoSrScope();
+        if (empty($scope['can_view']) || empty($scope['can_verify'])) {
+            $this->jsonError('Pencarian pegawai hanya tersedia untuk Purchase yang memverifikasi pengajuan.',403); return;
+        }
+        $query = trim((string)$this->input->get('q',true));
+        $requestId = (int)$this->input->get('request_id',true);
+        if (mb_strlen($query)<2 || $requestId<=0 || !$this->db->table_exists('org_employee')) {
+            $this->output->set_content_type('application/json')->set_output(json_encode(['ok'=>true,'rows'=>[]])); return;
+        }
+        $request = $this->db->select('r.division_id,d.code,d.name')->from('pur_division_request r')
+            ->join('mst_operational_division d','d.id=r.division_id')->where('r.id',$requestId)->get()->row_array();
+        if (!$request || !$this->isDivisionRequestAccessible((int)$request['division_id'],$scope)) {
+            $this->jsonError('Pengajuan tidak ditemukan atau di luar akses.',403); return;
+        }
+        $this->db->select('e.id,e.employee_code,e.employee_name,p.position_name,d.division_name')
+            ->from('org_employee e')->join('org_division d','d.id=e.division_id','left')
+            ->join('org_position p','p.id=e.position_id','left')->where('e.is_active',1)
+            ->where('e.employment_status <>','RESIGNED')
+            ->group_start()
+                ->where('d.division_code',(string)$request['code'])
+                ->or_where('LOWER(TRIM(d.division_name)) = LOWER(TRIM('.$this->db->escape((string)$request['name']).'))',null,false)
+            ->group_end()
+            ->group_start()->like('e.employee_name',$query)->or_like('e.employee_code',$query)->group_end()
+            ->order_by('e.employee_name','ASC')->limit(12);
+        $rows = $this->db->get()->result_array();
+        $this->output->set_content_type('application/json')->set_output(json_encode(['ok'=>true,'rows'=>$rows],JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
+    public function division_stock_review_report()
+    {
+        $scope = $this->divisionPoSrScope();
+        if (empty($scope['can_view']) || empty($scope['can_verify'])) {
+            show_error('Laporan audit konfirmasi stok hanya tersedia untuk Purchase.',403,'Akses Ditolak'); return;
+        }
+        $from = trim((string)$this->input->get('from',true));
+        $to = trim((string)$this->input->get('to',true));
+        $validDate = static function (string $date): bool {
+            if (!preg_match('/^\\d{4}-\\d{2}-\\d{2}$/',$date)) return false;
+            return checkdate((int)substr($date,5,2),(int)substr($date,8,2),(int)substr($date,0,4));
+        };
+        $from = $validDate($from) ? $from : date('Y-m-01');
+        $to = $validDate($to) ? $to : date('Y-m-d');
+        if ($from>$to) { $swap=$from; $from=$to; $to=$swap; }
+        $this->render('procurement/division_stock_review_report',[
+            'title'=>'Audit Konfirmasi Stok Divisi','active_menu'=>'procurement.division',
+            'rows'=>$this->Procurement_model->division_stock_review_report($from,$to),
+            'date_from'=>$from,'date_to'=>$to,
+        ]);
+    }
+
     public function store_request_stock_preview()
     {
         if (!$this->can(self::PAGE_SR, 'create') && !$this->can(self::PAGE_SR, 'edit')) {
@@ -1070,6 +1122,7 @@ class Procurement extends MY_Controller
         $payload = $this->requestPayload();
         $date = trim((string)($payload['fulfillment_date'] ?? date('Y-m-d')));
         $notes = trim((string)($payload['notes'] ?? ''));
+        $resolutionChoices = is_array($payload['deficit_resolution_choices'] ?? null) ? $payload['deficit_resolution_choices'] : [];
 
         $dbDebugBefore = (bool)$this->db->db_debug;
         $this->db->db_debug = false;
@@ -1078,7 +1131,8 @@ class Procurement extends MY_Controller
                 $id,
                 $date,
                 $notes,
-                (int)($this->current_user['id'] ?? 0)
+                (int)($this->current_user['id'] ?? 0),
+                $resolutionChoices
             );
         } catch (Throwable $e) {
             $this->db->db_debug = $dbDebugBefore;
@@ -1089,6 +1143,10 @@ class Procurement extends MY_Controller
         }
 
         if (!($result['ok'] ?? false)) {
+            if (($result['code'] ?? '') === 'DEFICIT_RESOLUTION_REQUIRED') {
+                $this->output->set_status_header(409)->set_content_type('application/json')->set_output(json_encode($result));
+                return;
+            }
             $this->jsonError((string)($result['message'] ?? 'Gagal posting fulfillment.'), 422);
             return;
         }

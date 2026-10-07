@@ -57,5 +57,11 @@ window.FINANCE_SIDEBAR_FAVORITE_CSRF = <?= json_encode((string)($sidebar_favorit
 </script>
 <!-- Finance App JS -->
 <script src="<?= base_url('assets/js/app.js?v=20260925inventory-matrix-sheet-diagnostics-2') ?>"></script>
+<?php
+$inboxUser = is_array($current_user ?? null) ? $current_user : [];
+if (!empty($inboxUser['is_superadmin'])):
+?>
+<script src="<?= base_url('assets/js/admin-inbox.js?v=20261007c') ?>" defer></script>
+<?php endif; ?>
 </body>
 </html>

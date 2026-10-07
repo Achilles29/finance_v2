@@ -1751,8 +1751,10 @@ class Procurement_model extends CI_Model
     public function stock_review_history(string $type, int $id): array
     {
         if ($id<=0 || !in_array($type,['REQUEST','SR','PO'],true) || !$this->db->table_exists('pur_division_stock_review')) return [];
-        $sql = 'SELECT v.*,r.request_no,u.username AS reviewer_name FROM pur_division_stock_review v
-            JOIN pur_division_request r ON r.id=v.request_id LEFT JOIN auth_user u ON u.id=v.reviewed_by';
+        $hasConfirmedEmployee = $this->db->field_exists('confirmed_employee_id','pur_division_stock_review');
+        $sql = 'SELECT v.*,r.request_no,u.username AS reviewer_name,' . ($hasConfirmedEmployee ? 'e.employee_name' : 'NULL') . ' AS confirmed_employee_name FROM pur_division_stock_review v
+            JOIN pur_division_request r ON r.id=v.request_id LEFT JOIN auth_user u ON u.id=v.reviewed_by'
+            . ($hasConfirmedEmployee ? ' LEFT JOIN org_employee e ON e.id=v.confirmed_employee_id' : '');
         $params = [$id];
         if ($type==='REQUEST') $sql .= ' WHERE v.request_id=?';
         else {
@@ -1761,6 +1763,39 @@ class Procurement_model extends CI_Model
             $params[] = $type;
         }
         $query = $this->db->query($sql.' ORDER BY v.id DESC LIMIT 10',$params);
+        return $query ? $query->result_array() : [];
+    }
+
+    public function division_stock_review_report(string $dateFrom, string $dateTo): array
+    {
+        if (!$this->db->table_exists('pur_division_stock_review') || !$this->db->field_exists('confirmed_employee_id','pur_division_stock_review')
+            || !$this->db->field_exists('request_line_id','pur_division_stock_review') || !$this->db->field_exists('request_line_id','pur_division_request_link')) return [];
+        $endExclusive = date('Y-m-d',strtotime($dateTo.' +1 day'));
+        $query = $this->db->query(
+            'SELECT v.id,v.request_id,v.request_line_id,v.reviewed_at,v.confirmed_with,v.confirmed_employee_id,v.reason,v.snapshot_json,
+                    r.request_no,r.request_date,r.needed_date,d.name AS division_name,
+                    l.line_no,l.profile_name,l.profile_brand,l.qty_content_to_sr,l.qty_content_to_po,l.vendor_id,
+                    ven.vendor_name,e.employee_code,e.employee_name AS confirmed_employee_name,u.username AS reviewer_name,
+                    (SELECT GROUP_CONCAT(DISTINCT CONCAT(po.po_no," (",COALESCE(pv.vendor_name,"Vendor"),")") ORDER BY po.po_no SEPARATOR ", ")
+                     FROM pur_division_request_link pl JOIN pur_purchase_order po ON po.id=pl.doc_id
+                     LEFT JOIN mst_vendor pv ON pv.id=po.vendor_id
+                     WHERE pl.request_id=v.request_id AND pl.doc_type="PO"
+                       AND (v.request_line_id=0 OR pl.request_line_id=v.request_line_id)) AS po_documents,
+                    (SELECT GROUP_CONCAT(DISTINCT sr.sr_no ORDER BY sr.sr_no SEPARATOR ", ")
+                     FROM pur_division_request_link sl JOIN pur_store_request sr ON sr.id=sl.doc_id
+                     WHERE sl.request_id=v.request_id AND sl.doc_type="SR"
+                       AND (v.request_line_id=0 OR sl.request_line_id=v.request_line_id)) AS sr_documents
+             FROM pur_division_stock_review v
+             JOIN pur_division_request r ON r.id=v.request_id
+             JOIN mst_operational_division d ON d.id=r.division_id
+             LEFT JOIN pur_division_request_line l ON l.id=v.request_line_id
+             LEFT JOIN mst_vendor ven ON ven.id=l.vendor_id
+             LEFT JOIN org_employee e ON e.id=v.confirmed_employee_id
+             LEFT JOIN auth_user u ON u.id=v.reviewed_by
+             WHERE v.reviewed_at>=? AND v.reviewed_at<?
+             ORDER BY v.reviewed_at DESC,v.id DESC',
+            [$dateFrom.' 00:00:00',$endExclusive.' 00:00:00']
+        );
         return $query ? $query->result_array() : [];
     }
 
@@ -1869,6 +1904,24 @@ class Procurement_model extends CI_Model
             $this->db->trans_rollback();
             return ['ok'=>false,'message'=>$e instanceof InvalidArgumentException ? $e->getMessage() : 'Pemeriksaan stok gagal. Tidak ada verifikasi yang disimpan.'];
         }
+        if (!empty($reviewEvidence['snapshot_json']) && !empty($insertLines[0])) {
+            $auditSnapshot = json_decode((string)$reviewEvidence['snapshot_json'],true);
+            if (is_array($auditSnapshot) && !empty($auditSnapshot['rows'][0])) {
+                $route = $insertLines[0];
+                $routeVendorId = (int)($route['vendor_id'] ?? 0);
+                $vendor = $routeVendorId > 0 ? $this->db->select('vendor_name')->get_where('mst_vendor',['id'=>$routeVendorId])->row_array() : null;
+                $auditSnapshot['rows'][0]['purchase_route'] = [
+                    'to_sr'=>round((float)($route['qty_content_to_sr'] ?? 0),4),
+                    'to_po'=>round((float)($route['qty_content_to_po'] ?? 0),4),
+                    'vendor_id'=>$routeVendorId ?: null,'vendor_name'=>(string)($vendor['vendor_name'] ?? ''),
+                ];
+                $opening = $auditSnapshot['rows'][0]['division']['qty'] ?? null;
+                $auditSnapshot['rows'][0]['projected_closing_qty'] = is_numeric($opening)
+                    ? round((float)$opening + $auditSnapshot['rows'][0]['purchase_route']['to_sr'] + $auditSnapshot['rows'][0]['purchase_route']['to_po'],4) : null;
+                $reviewEvidence['snapshot_json'] = json_encode($auditSnapshot,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR);
+                $reviewEvidence['snapshot_hash'] = hash('sha256',json_encode($auditSnapshot,JSON_THROW_ON_ERROR));
+            }
+        }
         if ($reviewEvidence) {
             if ($requestLineId > 0) $reviewEvidence['request_line_id'] = $requestLineId;
             $savedReview = $this->db->insert('pur_division_stock_review',$reviewEvidence+[
@@ -1948,17 +2001,33 @@ class Procurement_model extends CI_Model
             }
 
             foreach ($poGroups as $vendorId => $vendorLines) {
-                $createPo = $this->Purchase_model->store_order_with_lines([
-                    'request_date' => $requestDate,
-                    'expected_date' => $neededDate ?: $requestDate,
-                    'purchase_type_id' => (int)$purchaseTypeId,
-                    'destination_type' => $destinationType,
-                    'status' => 'DRAFT',
-                    'destination_division_id' => $divisionId,
-                    'vendor_id' => (int)$vendorId,
-                    'external_ref_no' => (string)($existing['request_no'] ?? ''),
-                    'notes' => null,
-                ], $vendorLines, $userId, $sourceIp);
+                $requestNo = (string)($existing['request_no'] ?? '');
+                $linkedPo = $this->db->query(
+                    'SELECT po.id FROM pur_division_request_link l
+                     JOIN pur_purchase_order po ON po.id=l.doc_id
+                     WHERE l.request_id=? AND l.doc_type="PO" AND po.vendor_id=? AND po.status="DRAFT"
+                       AND po.external_ref_no=? AND po.purchase_type_id=? AND po.destination_type=?
+                       AND po.destination_division_id=?
+                     ORDER BY po.id DESC LIMIT 1 FOR UPDATE',
+                    [$requestId,(int)$vendorId,$requestNo,(int)$purchaseTypeId,$destinationType,$divisionId]
+                )->row_array();
+                if ($linkedPo) {
+                    $createPo = $this->Purchase_model->append_division_request_lines(
+                        (int)$linkedPo['id'],$vendorLines,(int)$vendorId,$userId,$sourceIp
+                    );
+                } else {
+                    $createPo = $this->Purchase_model->store_order_with_lines([
+                        'request_date' => $requestDate,
+                        'expected_date' => $neededDate ?: $requestDate,
+                        'purchase_type_id' => (int)$purchaseTypeId,
+                        'destination_type' => $destinationType,
+                        'status' => 'DRAFT',
+                        'destination_division_id' => $divisionId,
+                        'vendor_id' => (int)$vendorId,
+                        'external_ref_no' => $requestNo,
+                        'notes' => null,
+                    ], $vendorLines, $userId, $sourceIp);
+                }
                 if (!($createPo['ok'] ?? false)) {
                     $this->db->trans_rollback();
                     return ['ok' => false, 'message' => 'Gagal membuat draft PO hasil verifikasi: ' . (string)($createPo['message'] ?? 'error')];
@@ -2773,7 +2842,7 @@ class Procurement_model extends CI_Model
         ];
     }
 
-    public function fulfill_auto_from_warehouse(int $requestId, string $fulfillmentDate, string $notes, int $userId): array
+    public function fulfill_auto_from_warehouse(int $requestId, string $fulfillmentDate, string $notes, int $userId, array $deficitResolutionChoices = []): array
     {
         if (!$this->db->table_exists('pur_store_request_fulfillment') || !$this->db->table_exists('pur_store_request_fulfillment_line')) {
             return ['ok' => false, 'message' => 'Schema fulfillment belum tersedia.'];
@@ -2933,6 +3002,9 @@ class Procurement_model extends CI_Model
                     'profile_key' => $this->nullable_string($line['profile_key'] ?? null),
                     'qty_content_out' => $qtyContent,
                     'resolve_open_deficit' => true,
+                    'require_deficit_resolution_choice' => true,
+                    'deficit_resolution_choices' => $deficitResolutionChoices,
+                    'deficit_display_label' => trim((string)($line['profile_name'] ?? '') . ' ' . (string)($line['profile_brand'] ?? '')),
                     'source_module' => 'PROCUREMENT_SR',
                     'source_table' => 'pur_store_request_fulfillment',
                     'source_id' => $fulfillmentId,
@@ -2941,7 +3013,10 @@ class Procurement_model extends CI_Model
                 ]);
                 if (!($fifoTransfer['ok'] ?? false)) {
                     $this->db->trans_rollback();
-                    return ['ok' => false, 'message' => (string)($fifoTransfer['message'] ?? 'Gagal consume FIFO gudang untuk fulfillment SR.')];
+                    return array_merge(
+                        ['ok' => false, 'message' => (string)($fifoTransfer['message'] ?? 'Gagal consume FIFO gudang untuk fulfillment SR.')],
+                        array_intersect_key($fifoTransfer, array_flip(['code', 'deficits', 'identity', 'identity_key']))
+                    );
                 }
 
                 $fifoIssueId = (int)($fifoTransfer['data']['issue_id'] ?? 0);
@@ -3007,6 +3082,36 @@ class Procurement_model extends CI_Model
                 if (!($divisionPost['ok'] ?? false)) {
                     $this->db->trans_rollback();
                     return ['ok' => false, 'message' => (string)($divisionPost['message'] ?? 'Gagal posting mutasi divisi.')];
+                }
+                if (!empty($stockWriteCtx['uses_material_fifo'])) {
+                    $this->load->library('MaterialFifoManager');
+                    $deficitConsumption = $this->materialfifomanager->consumeSettledInboundDeficit([
+                        'deficit_settlement' => $fifoTransfer['data']['deficit_settlement'] ?? [],
+                        'identity' => [
+                            'division_id' => $divisionId,
+                            'destination_type' => $destinationType,
+                            'item_id' => $stockItemId,
+                            'material_id' => $stockMaterialId,
+                            'buy_uom_id' => $this->nullable_int($line['buy_uom_id'] ?? null),
+                            'content_uom_id' => $this->nullable_int($line['content_uom_id'] ?? null),
+                            'profile_key' => $this->nullable_string($line['profile_key'] ?? null),
+                        ],
+                        'source_table' => 'pur_store_request_fulfillment',
+                        'source_id' => $fulfillmentId,
+                        'source_line_id' => $fulfillmentLineId,
+                        'movement_date' => $date,
+                        'content_per_buy' => $contentPerBuy,
+                        'profile_name' => $line['profile_name'] ?? null,
+                        'profile_brand' => $line['profile_brand'] ?? null,
+                        'profile_description' => $line['profile_description'] ?? null,
+                        'profile_buy_uom_code' => $line['profile_buy_uom_code'] ?? null,
+                        'profile_content_uom_code' => $line['profile_content_uom_code'] ?? null,
+                        'created_by' => $userId > 0 ? $userId : null,
+                    ]);
+                    if (!($deficitConsumption['ok'] ?? false)) {
+                        $this->db->trans_rollback();
+                        return ['ok' => false, 'message' => (string)($deficitConsumption['message'] ?? 'Gagal mengurangi inbound SR untuk menutup defisit.')];
+                    }
                 }
             }
 
@@ -4521,6 +4626,21 @@ class Procurement_model extends CI_Model
             ->result_array();
         if (empty($fulfillments)) {
             return ['ok' => true];
+        }
+
+        if ($this->db->table_exists('inv_stock_deficit_settlement')) {
+            foreach ($fulfillments as $fulfillment) {
+                $fulfillmentId = (int)($fulfillment['id'] ?? 0);
+                if ($fulfillmentId > 0 && $this->db->from('inv_stock_deficit_settlement')
+                    ->where('source_table', 'pur_store_request_fulfillment')
+                    ->where('source_id', $fulfillmentId)
+                    ->count_all_results() > 0) {
+                    return [
+                        'ok' => false,
+                        'message' => 'Void SR diblokir karena fulfillment #' . $fulfillmentId . ' sudah menyelesaikan defisit stok. Settlement perlu dibalik secara ter-audit terlebih dahulu.',
+                    ];
+                }
+            }
         }
 
         return $this->purge_fulfillment_movements_and_rebuild($header, $fulfillments, $userId, $notes);

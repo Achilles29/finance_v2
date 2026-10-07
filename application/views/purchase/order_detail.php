@@ -469,6 +469,7 @@ if (!function_exists('finance_po_usage_purpose_from_notes')) {
 </div>
 <?php endif; ?>
 
+<script src="<?php echo base_url('assets/js/inventory-deficit-resolution.js'); ?>"></script>
 <script>
 (function () {
     function openReceiptHashTarget() {
@@ -520,6 +521,28 @@ if (!function_exists('finance_po_usage_purpose_from_notes')) {
     var endpoint = <?php echo json_encode(site_url('purchase/order/status-update')); ?>;
     var poId = <?php echo (int)($order['id'] ?? 0); ?>;
     var reconcileBtn = document.getElementById('btn-po-detail-impact-reconcile');
+    function sendStatus(status, choices) {
+        return fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Purchase-Mutation-CSRF': <?php echo json_encode($purchaseMutationCsrfToken); ?> },
+            body: JSON.stringify({ purchase_order_id: poId, status: status, deficit_resolution_choices: choices || {} })
+        }).then(parseJsonResponse);
+    }
+    function sendStatusWithDeficitChoice(status, choices, attempt) {
+        choices = choices || {};
+        attempt = attempt || 0;
+        if (attempt > 30) return Promise.reject(new Error('Terlalu banyak profil defisit. Perbarui status dari detail PO atau pecah penerimaan.'));
+        return sendStatus(status, choices).then(function (res) {
+            if (!res.json || res.json.code !== 'DEFICIT_RESOLUTION_REQUIRED') return res;
+            var identityKey = String(res.json.identity_key || '');
+            if (!identityKey) throw new Error('Kunci identitas defisit tidak valid; status tidak diubah.');
+            return window.InventoryDeficitResolution.choose(res.json.deficits, 'MATERIAL').then(function (mode) {
+                if (!mode) return {status:499,json:{ok:false,message:'Perubahan status dibatalkan; stok tidak berubah.'}};
+                choices[identityKey] = mode;
+                return sendStatusWithDeficitChoice(status, choices, attempt + 1);
+            });
+        });
+    }
 
     function setButtonBusy(button, label) {
         if (!button) {
@@ -556,12 +579,7 @@ if (!function_exists('finance_po_usage_purpose_from_notes')) {
 
         setButtonBusy(updateBtn, 'Memproses...');
 
-        fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Purchase-Mutation-CSRF': <?php echo json_encode($purchaseMutationCsrfToken); ?> },
-            body: JSON.stringify({ purchase_order_id: poId, status: nextStatus })
-        })
-        .then(parseJsonResponse)
+        sendStatusWithDeficitChoice(nextStatus, {}, 0)
         .then(function (res) {
             if (res.status >= 400 || !res.json || !res.json.ok) {
                 throw new Error((res.json && res.json.message) ? res.json.message : 'Gagal update status');
@@ -586,12 +604,7 @@ if (!function_exists('finance_po_usage_purpose_from_notes')) {
 
             setButtonBusy(reconcileBtn, 'Sinkron...');
 
-            fetch(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Purchase-Mutation-CSRF': <?php echo json_encode($purchaseMutationCsrfToken); ?> },
-                body: JSON.stringify({ purchase_order_id: poId, status: String(reconcileBtn.getAttribute('data-status') || '').toUpperCase() })
-            })
-            .then(parseJsonResponse)
+            sendStatusWithDeficitChoice(String(reconcileBtn.getAttribute('data-status') || '').toUpperCase(), {}, 0)
             .then(function (res) {
                 if (res.status >= 400 || !res.json || !res.json.ok) {
                     throw new Error((res.json && res.json.message) ? res.json.message : 'Gagal sinkronkan dampak transaksi');

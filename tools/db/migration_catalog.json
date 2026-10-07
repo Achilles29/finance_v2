@@ -428,11 +428,74 @@
       "policies": ["clean_install", "upgrade"]
     },
     {
+      "id": "2026-10-03a-pos-print-routes-njajanfest-manual",
+      "order": 2026100301,
+      "path": "sql/2026-10-03a_pos_print_routes_njajanfest.sql",
+      "sha256": "09d12262a3f637daa59bb7ca3cf3664fc011730aab24d96a5f85e6282247dafd",
+      "dependencies": [],
+      "classification": "support-repair",
+      "policies": []
+    },
+    {
       "id": "2026-10-03b-pos-mobile-offline-cash-import",
       "order": 2026100302,
       "path": "sql/2026-10-03b_pos_mobile_offline_cash_import.sql",
       "sha256": "dfd2035ca779ccf2bc5146050b9263689268569b261fba01dd72c2b0a09aa8f6",
       "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-06a-online-food-pricing-sidebar",
+      "order": 2026100601,
+      "path": "sql/2026-10-06a_online_food_pricing_sidebar.sql",
+      "sha256": "ec30b92016f6fba80a1381e07f07400ea0784223a458e97f2925778c93f0c3ca",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "seed",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-06b-inventory-deficit-inbound-resolution-mode",
+      "order": 2026100602,
+      "path": "sql/2026-10-06b_inventory_deficit_inbound_resolution_mode.sql",
+      "sha256": "77210f00daeb6d8e9cccace11e6cae64e643a259e9a56b9530e3b51179f6d8e1",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-07a-division-stock-review-employee",
+      "order": 2026100701,
+      "path": "sql/2026-10-07a_division_stock_review_employee.sql",
+      "sha256": "8e2587185e4876c041de636c46639b4acdf9c3c42a7c66f31f37a4519e29ea01",
+      "dependencies": ["2026-09-16a-procurement-stock-review"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-07b-superadmin-inbox",
+      "order": 2026100702,
+      "path": "sql/2026-10-07b_superadmin_inbox.sql",
+      "sha256": "4d1b41bb597955f6c90a04941022991f6350c3c8fb8c7f709a35187e2bfe8d4d",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-07c-module-notification-report-scan-state",
+      "order": 2026100703,
+      "path": "sql/2026-10-07c_module_notification_report_scan_state.sql",
+      "sha256": "f99e880c05c521ed99da343548832c67fb56a232c0f667a0df7adc400695e9e5",
+      "dependencies": ["2026-09-23a-module-notifications"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-07d-notification-delivery-policy",
+      "order": 2026100704,
+      "path": "sql/2026-10-07d_notification_delivery_policy.sql",
+      "sha256": "58b088b73a878ed718b1c58186d5dd12296168ad6de7ec90dc871ddcf05d68e1",
+      "dependencies": ["2026-10-07c-module-notification-report-scan-state"],
       "classification": "schema",
       "policies": ["clean_install", "upgrade"]
     }

@@ -1399,6 +1399,90 @@ public function self_order_tables_print()
         ]);
     }
 
+    public function online_food_pricing()
+    {
+        $this->require_permission('pos.online_food.pricing', 'view');
+        $configKey = 'pos.online_food_pricing_platforms';
+        $providers = ['grab' => 'GrabFood', 'shopee' => 'ShopeeFood', 'gofood' => 'GoFood'];
+        $modeDefaults = [
+            'default' => ['markup' => 12, 'fee_basis' => 'LIST'],
+            'promo' => ['markup' => 12, 'fee_basis' => 'LIST'],
+            'safe' => ['markup' => 12, 'fee_basis' => 'LIST'],
+        ];
+        $saved = json_decode($this->pos_app_config_value($configKey, ''), true);
+        $legacy = is_array($saved) && isset($saved['grab']) ? $saved : [];
+        $platformSettings = [];
+        foreach ($modeDefaults as $mode => $modeDefault) {
+            foreach ($providers as $key => $label) {
+                $legacyRate = is_array($legacy[$key] ?? null) ? $legacy[$key] : [];
+                $savedRate = is_array($saved[$mode][$key] ?? null) ? $saved[$mode][$key] : $legacyRate;
+                $platformSettings[$mode][$key] = array_merge(
+                    ['label' => $label, 'fee' => 10] + $modeDefault,
+                    $savedRate
+                );
+            }
+        }
+        if ($this->input->method(true) === 'POST') {
+            $this->require_permission('pos.online_food.pricing', 'edit');
+            $input = $this->input->post('settings', false);
+            $input = is_array($input) ? $input : [];
+            $mode = (string)array_key_first($input);
+            if (!isset($modeDefaults[$mode]) || !is_array($input[$mode] ?? null)) {
+                $this->session->set_flashdata('error', 'Tab pengaturan tidak valid. Tidak ada perubahan yang disimpan.');
+                redirect('pos/online-food/pricing');
+                return;
+            }
+            foreach ($providers as $key => $label) {
+                $row = is_array($input[$mode][$key] ?? null) ? $input[$mode][$key] : [];
+                $feeRaw = trim((string)($row['fee'] ?? ''));
+                $fee = $feeRaw === '' ? null : (float)$feeRaw;
+                $markup = $mode === 'safe' ? (float)$platformSettings[$mode][$key]['markup'] : (float)($row['markup'] ?? -1);
+                if ($fee === null || $fee < 0 || $fee > 100 || $markup < 0 || $markup > 500) {
+                    $this->session->set_flashdata('error', 'Markup harus 0–500% dan potongan merchant 0–100%. Pengaturan belum disimpan.');
+                    redirect('pos/online-food/pricing');
+                    return;
+                }
+                $basis = $mode === 'promo' ? strtoupper((string)($row['fee_basis'] ?? 'LIST')) : 'LIST';
+                $platformSettings[$mode][$key] = [
+                    'label' => $label, 'fee' => $fee,
+                    'markup' => $markup,
+                    'fee_basis' => in_array($basis, ['LIST', 'AFTER_PROMO'], true) ? $basis : 'LIST',
+                ];
+            }
+            $this->save_pos_app_config($configKey, json_encode($platformSettings), 'Pengaturan kalkulasi per tab untuk kalkulator harga online food.');
+            $this->session->set_flashdata('success', 'Pengaturan tab ' . ucfirst($mode) . ' berhasil disimpan. Pengaturan tab lain tidak berubah.');
+            redirect('pos/online-food/pricing');
+            return;
+        }
+
+        $this->load->model('Online_food_pricing_model');
+        $filters = [
+            'q' => trim((string)$this->input->get('q', true)),
+            'division_id' => max(0, (int)$this->input->get('division_id', true)),
+            'visibility' => strtoupper(trim((string)$this->input->get('visibility', true))) ?: 'ALL',
+        ];
+        $list = $this->Online_food_pricing_model->products($filters);
+        $this->load->library('PosAvailabilityRebuildService', null, 'posavailabilityrebuildservice');
+        foreach ($list['rows'] as &$productRow) {
+            $live = $this->posavailabilityrebuildservice->resolve_live_availability(0, (int)$productRow['id'], ['trigger_context' => 'ONLINE_FOOD_PRICING']);
+            $hppLive = !empty($live['ok']) ? (float)($live['hpp_live_snapshot'] ?? 0) : 0.0;
+            $variableCost = $hppLive * ((float)($productRow['variable_cost_percent_effective'] ?? 0) / 100);
+            $productRow['hpp_live_base'] = round($hppLive, 2);
+            $productRow['hpp_live_total'] = round($hppLive + $variableCost, 2);
+            $productRow['hpp_live_source'] = !empty($live['hpp_fallback_used']) ? 'Live tidak lengkap · fallback master' : ($hppLive > 0 ? 'HPP live POS' : 'HPP live belum tersedia');
+            $productRow['hpp_live_complete'] = !empty($live['hpp_cost_complete']) ? 1 : 0;
+        }
+        unset($productRow);
+        $this->render('pos/online_food_pricing', [
+            'page_title' => 'Kalkulator Harga Ideal Online Food',
+            'active_menu' => 'pos.online_food.pricing',
+            'filters' => $filters,
+            'list' => $list,
+            'options' => $this->Online_food_pricing_model->filter_options(),
+            'platform_settings' => $platformSettings,
+        ]);
+    }
+
     public function online_food_locations()
     {
         $this->require_permission('pos.online_food.index', 'view');
@@ -3753,10 +3837,6 @@ public function self_order_tables_print()
             return;
         }
         $payload = $this->request_payload();
-        if (!$this->consume_order_reprint_step_up((int)$id, $payload)) {
-            return;
-        }
-        unset($payload['step_up_proof']);
         $lineScope = strtoupper(trim((string)($payload['line_scope'] ?? 'ALL')));
         $printerId = (int)($payload['printer_id'] ?? 0);
         $directPrint = $this->Pos_model->direct_print_targets_for_order_reprint((int)$id, [
@@ -3772,31 +3852,6 @@ public function self_order_tables_print()
             'line_scope' => $lineScope,
             'printer_id' => $printerId,
             'direct_print_targets' => (array)($directPrint['targets'] ?? []),
-        ]);
-    }
-
-    public function order_reprint_step_up_verify()
-    {
-        $pageCode = $this->can('pos.cashier.index', 'view') ? 'pos.cashier.index' : 'pos.order.draft.index';
-        $this->require_permission($pageCode, 'view');
-        if (!$this->require_pos_transaction_csrf()) {
-            return;
-        }
-        $payload = $this->request_payload();
-        $this->load->library('SensitiveActionStepUp', null, 'sensitiveactionstepup');
-        $result = $this->sensitiveactionstepup->issue(
-            $this->current_actor_user_id(),
-            'ORDER_REPRINT',
-            $payload['order_id'] ?? null,
-            $payload['password'] ?? null
-        );
-        if (!($result['ok'] ?? false)) {
-            $this->json_error((string)($result['message'] ?? 'Verifikasi ulang tidak berhasil.'), (int)($result['status'] ?? 403));
-            return;
-        }
-        $this->json_ok([
-            'step_up_proof' => (string)$result['proof'],
-            'expires_in_seconds' => (int)$result['expires_in_seconds'],
         ]);
     }
 
@@ -6907,22 +6962,6 @@ public function self_order_tables_print()
         );
         if (!($result['ok'] ?? false)) {
             $this->json_error((string)($result['message'] ?? 'Verifikasi ulang diperlukan sebelum mengembalikan DP reservasi.'), (int)($result['status'] ?? 428), ['step_up_required' => true]);
-            return false;
-        }
-        return true;
-    }
-
-    private function consume_order_reprint_step_up(int $orderId, array $payload): bool
-    {
-        $this->load->library('SensitiveActionStepUp', null, 'sensitiveactionstepup');
-        $result = $this->sensitiveactionstepup->consume(
-            $this->current_actor_user_id(),
-            'ORDER_REPRINT',
-            $orderId,
-            $payload['step_up_proof'] ?? null
-        );
-        if (!($result['ok'] ?? false)) {
-            $this->json_error((string)($result['message'] ?? 'Verifikasi ulang diperlukan.'), (int)($result['status'] ?? 428), ['step_up_required' => true]);
             return false;
         }
         return true;

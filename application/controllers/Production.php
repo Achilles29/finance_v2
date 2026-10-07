@@ -1269,8 +1269,13 @@ class Production extends MY_Controller
                 return;
             }
             $inputs = $this->Production_model->get_component_batch_inputs($id);
+            $header['deficit_resolution_choices'] = is_array($payload['deficit_resolution_choices'] ?? null) ? $payload['deficit_resolution_choices'] : [];
             $post = $this->componentstockwriter->post_batch($header, $inputs, (int)($this->current_user['employee_id'] ?? 0));
             if (!($post['ok'] ?? false)) {
+                if (($post['code'] ?? '') === 'DEFICIT_RESOLUTION_REQUIRED') {
+                    $this->output->set_status_header(409)->set_content_type('application/json')->set_output(json_encode($post));
+                    return;
+                }
                 $this->json_error((string)($post['message'] ?? 'Posting batch gagal.'), 422);
                 return;
             }

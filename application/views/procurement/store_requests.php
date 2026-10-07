@@ -926,6 +926,7 @@ foreach ($lineRows as $lineRow) {
   </div>
 </div>
 
+<script src="<?php echo base_url('assets/js/inventory-deficit-resolution.js'); ?>"></script>
 <script>
 (function(){
   'use strict';
@@ -1018,7 +1019,26 @@ foreach ($lineRows as $lineRow) {
   function runFulfill(requestId, btn){
     if(requestId<=0) return Promise.resolve(false);
     if(btn){ setBusy(btn, true); }
-    return fetchJson(fulfillUrlBase+requestId, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify({fulfillment_date:localDateInputValue(), notes:''}) })
+    function sendFulfill(choices){
+      var payload={fulfillment_date:localDateInputValue(), notes:''};
+      payload.deficit_resolution_choices=choices||{};
+      return fetchJson(fulfillUrlBase+requestId, { method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) });
+    }
+    function fulfillWithChoices(choices, attempt){
+      choices=choices||{}; attempt=attempt||0;
+      if(attempt>30) return Promise.reject(new Error('Terlalu banyak profil defisit dalam satu fulfillment.'));
+      return sendFulfill(choices).then(function(res){
+        if(!res || res.code!=='DEFICIT_RESOLUTION_REQUIRED') return res;
+        var identityKey=String(res.identity_key||'');
+        if(!identityKey) throw new Error('Kunci identitas defisit tidak valid; fulfillment tidak diposting.');
+        return window.InventoryDeficitResolution.choose(res.deficits,'MATERIAL').then(function(mode){
+          if(!mode) return {ok:false,cancelled:true,message:'Posting fulfillment dibatalkan; stok tidak berubah.'};
+          choices[identityKey]=mode;
+          return fulfillWithChoices(choices,attempt+1);
+        });
+      });
+    }
+    return fulfillWithChoices({},0)
       .then(function(res){
         if(!res || !res.ok){ flash('danger',(res&&res.message)?res.message:'Gagal fulfill SR.'); if(btn){ setBusy(btn, false); } return false; }
         window.location.href=reloadUrl;

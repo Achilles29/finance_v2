@@ -9,6 +9,8 @@
     const rows = panel.querySelector('[data-stock-rows]');
     const confirmation = panel.querySelector('[data-stock-confirmation]');
     const contact = panel.querySelector('[data-stock-contact]');
+    const employeeId = panel.querySelector('[data-stock-employee-id]');
+    const employeeResults = panel.querySelector('[data-stock-employee-results]');
     const reason = panel.querySelector('[data-stock-reason]');
     const confirmed = panel.querySelector('[data-stock-confirmed]');
     const refresh = panel.querySelector('[data-stock-refresh]');
@@ -29,6 +31,9 @@
         paint(null);
         if (confirmed) confirmed.checked = false;
         if (contact) contact.value = '';
+        if (employeeId) employeeId.value = '';
+        if (employeeResults) { employeeResults.replaceChildren(); employeeResults.style.display = 'none'; }
+        if (contact) contact.setAttribute('aria-expanded','false');
         if (reason) reason.value = '';
         if (confirmation) confirmation.hidden = true;
         rows.replaceChildren();
@@ -59,7 +64,7 @@
         });
         if (confirmation) confirmation.hidden = !data.needs_confirmation;
         status.textContent = data.has_materials ? 'Diperiksa: '+data.checked_at+'. Tinjau saldo sebelum verifikasi.' : 'Tidak ada bahan baku/material yang perlu ditinjau pada pengajuan ini.';
-        if (verifying && data.has_materials && !data.ready) status.textContent += ' Penyimpanan bukti belum aktif: admin perlu memasang SQL 2026-09-16a. Verifikasi bahan baku belum dapat disimpan.';
+        if (verifying && data.has_materials && !data.ready) status.textContent += ' Penyimpanan bukti belum aktif: admin perlu memasang SQL 2026-09-16a, 2026-09-23c, dan 2026-10-07a. Verifikasi bahan baku belum dapat disimpan.';
         if (data.input_incomplete) status.textContent += ' '+data.message;
     }
     async function load() {
@@ -104,13 +109,48 @@
         if (!current || !unchanged) message='Perbarui cek stok sebelum verifikasi.';
         else if (current.input_incomplete) message=current.message || 'Lengkapi baris pengajuan sebelum verifikasi.';
         else if (current.has_materials && (!current.ready || !current.token)) message='Pencatatan konfirmasi stok belum aktif atau tinjauan tidak valid.';
-        else if (current.needs_confirmation && (!confirmed.checked || contact.value.trim().length<3 || reason.value.trim().length<10)) message='Konfirmasi ke divisi, isi nama dan alasan minimal 10 karakter, lalu centang pernyataan konfirmasi.';
+        else if (current.needs_confirmation && (!confirmed.checked || Number(employeeId && employeeId.value)<=0 || reason.value.trim().length<10)) message='Pilih pegawai divisi, isi alasan minimal 10 karakter, lalu centang pernyataan konfirmasi.';
         if (message) {
             status.textContent=message;
             panel.scrollIntoView({block:'center',behavior:'smooth'}); throw new Error(message);
         }
         return {token:current.token,confirmed:confirmed ? confirmed.checked : false,
-            confirmed_with:contact ? contact.value.trim() : '',reason:reason ? reason.value.trim() : ''};
+            confirmed_employee_id:employeeId ? Number(employeeId.value)||null : null,reason:reason ? reason.value.trim() : ''};
+    }
+    let employeeTimer = null, employeeAbort = null;
+    if (contact && employeeResults) {
+        contact.addEventListener('input',function () {
+            if (employeeId) employeeId.value='';
+            clearTimeout(employeeTimer);
+            if (employeeAbort) employeeAbort.abort();
+            employeeResults.replaceChildren();
+            const query=contact.value.trim();
+            contact.setAttribute('aria-expanded','false');
+            if (query.length<2) { employeeResults.style.display='none'; return; }
+            employeeTimer=setTimeout(async function () {
+                const controller=new AbortController(); employeeAbort=controller;
+                try {
+                    const url=new URL(panel.dataset.employeeUrl,window.location.href);
+                    url.searchParams.set('q',query); url.searchParams.set('request_id',panel.dataset.requestId);
+                    const response=await fetch(url.toString(),{credentials:'same-origin',signal:controller.signal,headers:{'Accept':'application/json'}});
+                    const result=await response.json();
+                    if (!response.ok || !result.ok) throw new Error(result.message||'Pencarian pegawai gagal.');
+                    employeeResults.replaceChildren();
+                    (result.rows||[]).forEach(function (employee) {
+                        const button=document.createElement('button'); button.type='button'; button.className='list-group-item list-group-item-action text-start'; button.setAttribute('role','option');
+                        button.textContent=[employee.employee_name,employee.employee_code,employee.position_name,employee.division_name].filter(Boolean).join(' · ');
+                        button.addEventListener('click',function () { contact.value=employee.employee_name; employeeId.value=String(employee.id); employeeResults.replaceChildren(); employeeResults.style.display='none'; contact.setAttribute('aria-expanded','false'); });
+                        employeeResults.append(button);
+                    });
+                    if (!employeeResults.childElementCount) { const empty=document.createElement('div'); empty.className='list-group-item small text-muted'; empty.textContent='Tidak ada pegawai aktif yang cocok di divisi ini.'; employeeResults.append(empty); }
+                    employeeResults.style.display='block'; contact.setAttribute('aria-expanded','true');
+                } catch (error) { if (error.name!=='AbortError') { employeeResults.style.display='none'; status.textContent=error.message||'Pencarian pegawai gagal.'; } }
+            },250);
+        });
+        contact.addEventListener('keydown',function (event) {
+            if (event.key==='Escape') { employeeResults.replaceChildren(); employeeResults.style.display='none'; contact.setAttribute('aria-expanded','false'); }
+        });
+        document.addEventListener('click',function(event){ if (!panel.contains(event.target)) { employeeResults.style.display='none'; contact.setAttribute('aria-expanded','false'); } });
     }
     window.ProcurementStockReview = {confirmation:getConfirmation};
     form.addEventListener('submit',function (event) {

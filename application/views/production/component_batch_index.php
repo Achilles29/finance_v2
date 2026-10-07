@@ -773,6 +773,7 @@ $cbTransactionTime = static function (array $row): string {
 </div>
 
 <?php $this->load->view('production/_ajax_picker_helper'); ?>
+<script src="<?php echo base_url('assets/js/inventory-deficit-resolution.js'); ?>"></script>
 
 <script>
 (() => {
@@ -842,6 +843,7 @@ $cbTransactionTime = static function (array $row): string {
   let previewRequestToken = 0;
   let pendingBatchPostId = 0;
   let pendingBatchPostButton = null;
+  let pendingDeficitResolutionChoices = {};
   let batchStepUpSubmitting = false;
   let pendingBatchVoidId = 0;
   let pendingBatchVoidButton = null;
@@ -913,7 +915,13 @@ $cbTransactionTime = static function (array $row): string {
     const text = await response.text();
     let json;
     try { json = JSON.parse(text); } catch(e) { throw new Error('Server mengembalikan respons non-JSON. Data mungkin sudah tersimpan; muat ulang halaman untuk memastikan.'); }
-    if (!response.ok || !json.ok) throw new Error(json.message || 'Permintaan gagal diproses.');
+    if (!response.ok || !json.ok) {
+      const error = new Error(json.message || 'Permintaan gagal diproses.');
+      error.code = json.code || '';
+      error.deficits = Array.isArray(json.deficits) ? json.deficits : [];
+      error.identityKey = String(json.identity_key || '');
+      throw error;
+    }
     return json;
   }
 
@@ -1306,12 +1314,12 @@ $cbTransactionTime = static function (array $row): string {
     });
   }
 
-  async function postVerifiedBatch(button, batchId, proof) {
+  async function postVerifiedBatch(button, batchId, proof, resolutionChoices = {}) {
     window.clearTimeout(previewTimer);
     if (previewRequestController) { previewRequestController.abort(); previewRequestController = null; }
     setButtonBusy(button, 'Posting...');
     showPostingOverlay('Posting batch produksi...');
-    const requestPromise = postJson(postBaseUrl + '/' + batchId, {step_up_proof: proof});
+    const requestPromise = postJson(postBaseUrl + '/' + batchId, {step_up_proof: proof, deficit_resolution_choices: resolutionChoices});
     const postedViaPolling = await Promise.race([
       requestPromise.then(() => false),
       waitForBatchPosted(batchId, {startDelayMs:4000, intervalMs:2500, maxMs:60000})
@@ -1368,10 +1376,26 @@ $cbTransactionTime = static function (array $row): string {
       setButtonBusy(btnBatchStepUpPost, 'Memverifikasi...');
       const stepUp = await postJson(componentBatchStepUpUrl, {batch_id: batchId, password});
       if (!/^[0-9a-f]{64}$/.test(String(stepUp.step_up_proof || ''))) throw new Error('Bukti verifikasi ulang tidak valid. Coba lagi.');
-      await postVerifiedBatch(button, String(batchId), String(stepUp.step_up_proof));
+      await postVerifiedBatch(button, String(batchId), String(stepUp.step_up_proof), pendingDeficitResolutionChoices);
+      pendingDeficitResolutionChoices = {};
     } catch (error) {
       hidePostingOverlay();
-      renderAlert('danger', error.message || 'Gagal post batch.');
+      if (error.code === 'DEFICIT_RESOLUTION_REQUIRED') {
+        const mode = await window.InventoryDeficitResolution.choose(error.deficits, 'COMPONENT');
+        if (mode) {
+          if (!error.identityKey) {
+            pendingDeficitResolutionChoices = {};
+            renderAlert('danger', 'Kunci identitas defisit tidak valid. Batch belum diposting.');
+          } else {
+            pendingDeficitResolutionChoices[error.identityKey] = mode;
+            renderAlert('warning', 'Pilihan tersimpan. Masukkan ulang password untuk mengesahkan posting batch dengan kebijakan defisit tersebut.');
+          }
+        } else {
+          renderAlert('info', 'Posting dibatalkan; stok dan defisit tidak berubah.');
+        }
+      } else {
+        renderAlert('danger', error.message || 'Gagal post batch.');
+      }
       batchStepUpSubmitting = false;
       setStepUpDismissDisabled(batchStepUpModalEl, false);
       clearButtonBusy(button);

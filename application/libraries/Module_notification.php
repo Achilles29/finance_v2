@@ -8,7 +8,31 @@ class Module_notification
         'SELF_ORDER' => 'Self order masuk',
         'ONLINE_ORDER' => 'Order online masuk',
         'DIVISION_REQUEST' => 'Pengajuan PO / SR divisi',
+        'ATTENDANCE_MISSING_CHECKIN' => 'Absensi masuk belum tercatat',
+        'ATTENDANCE_MISSING_CHECKOUT' => 'Absensi pulang belum tercatat',
+        'ATTENDANCE_PENDING_REQUEST' => 'Pengajuan absensi menunggu verifikasi',
+        'INVENTORY_MISMATCH' => 'Mismatch saldo stok dan lot',
+        'STOCK_DEFICIT_ACTIVE' => 'Defisit stok aktif',
+        'STOCKOUT_ACTIVE' => 'Produk POS habis / terbatas',
+        'STAGNANT_STOCK' => 'Stok lot mengendap',
+        'NEAR_EXPIRY' => 'Stok mendekati kedaluwarsa',
+        'STOCK_ADJUSTMENT_POSTED' => 'Adjustment stok diposting',
     ];
+
+    public static function event_help(string $event): string
+    {
+        return [
+            'ATTENDANCE_MISSING_CHECKIN' => 'Mulai setelah jam masuk + toleransi shift; default diingatkan tiap 30 menit sampai jam pulang. Hanya pegawai yang punya jadwal shift aktif.',
+            'ATTENDANCE_MISSING_CHECKOUT' => 'Pemeriksaan dimulai pada jam pulang shift; default diingatkan tiap 30 menit sampai absensi tercatat.',
+            'ATTENDANCE_PENDING_REQUEST' => 'Ringkasan permintaan koreksi yang belum diputuskan; default setiap 60 menit.',
+            'INVENTORY_MISMATCH' => 'Selisih saldo dengan lot FIFO untuk bahan baku dan component; default harian, interval minimal 15 menit.',
+            'STOCK_DEFICIT_ACTIVE' => 'Defisit material/component berstatus OPEN dan jumlah tersisa positif; default setiap 60 menit.',
+            'STOCKOUT_ACTIVE' => 'Produk POS berstatus OUT/LIMITED dari cache terbaru; default setiap 60 menit.',
+            'STAGNANT_STOCK' => 'Lot bersaldo positif dengan umur penerimaan minimal 30 hari; default harian.',
+            'NEAR_EXPIRY' => 'Lot bersaldo positif dengan kedaluwarsa dalam 7 hari; default harian.',
+            'STOCK_ADJUSTMENT_POSTED' => 'Ringkasan adjustment stok yang diposting dalam 24 jam terakhir; default setiap 60 menit.',
+        ][$event] ?? '';
+    }
 
     public static function events(string $channel): array
     {

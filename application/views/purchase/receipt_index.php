@@ -92,6 +92,7 @@ $purchaseMutationCsrfToken = (string)($purchase_mutation_csrf_token ?? '');
   </div>
 </div>
 
+<script src="<?php echo base_url('assets/js/inventory-deficit-resolution.js'); ?>"></script>
 <script>
 (function () {
   var poLinesUrl = <?php echo json_encode($poLinesUrl); ?>;
@@ -241,7 +242,8 @@ $purchaseMutationCsrfToken = (string)($purchase_mutation_csrf_token ?? '');
     var submitOrigHtml = btnSubmit.innerHTML;
     btnSubmit.disabled = true;
     btnSubmit.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Memposting...';
-    fetch(storeUrl, {
+    function sendReceipt() {
+      return fetch(storeUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -249,12 +251,25 @@ $purchaseMutationCsrfToken = (string)($purchase_mutation_csrf_token ?? '');
         'X-Purchase-Mutation-CSRF': <?php echo json_encode($purchaseMutationCsrfToken); ?>
       },
       body: JSON.stringify(payload)
-    })
-    .then(function (r) {
-      return r.json().then(function (j) {
-        return { status: r.status, json: j };
       });
-    })
+    }
+    function postWithDeficitChoices(attempt) {
+      if (attempt > 30) return Promise.reject(new Error('Terlalu banyak profil defisit untuk satu receipt. Pecah receipt lalu coba kembali.'));
+      return sendReceipt().then(function (r) {
+        return r.json().then(function (j) { return { status: r.status, json: j }; });
+      }).then(function (res) {
+        if (!res.json || res.json.code !== 'DEFICIT_RESOLUTION_REQUIRED') return res;
+        var identityKey = String(res.json.identity_key || '');
+        if (!identityKey) throw new Error('Kunci identitas defisit tidak valid; receipt tidak diposting.');
+        return window.InventoryDeficitResolution.choose(res.json.deficits, 'MATERIAL').then(function (mode) {
+          if (!mode) throw new Error('Posting dibatalkan; receipt dan stok tidak berubah.');
+          payload.header.deficit_resolution_choices = payload.header.deficit_resolution_choices || {};
+          payload.header.deficit_resolution_choices[identityKey] = mode;
+          return postWithDeficitChoices(attempt + 1);
+        });
+      });
+    }
+    postWithDeficitChoices(0)
     .then(function (res) {
       if (res.status >= 400 || !res.json || !res.json.ok) {
         throw new Error((res.json && res.json.message) ? res.json.message : 'Gagal posting receipt.');

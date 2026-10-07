@@ -138,12 +138,14 @@ if (!function_exists('_menu_has_real_link')) {
 // Render rekursif tree menu (Materio style)
 // ---------------------------------------------------------------
 if (!function_exists('render_menu_tree')) {
-  function render_menu_tree(array $items, string $active_menu, string $current_uri = '', int $depth = 0, array $fav_map = []): void
+  function render_menu_tree(array $items, string $active_menu, string $current_uri = '', int $depth = 0, array $fav_map = [], bool $is_superadmin = false): void
     {
         foreach ($items as $item) {
             $has_children = !empty($item['children']);
+            $has_virtual_notification = (($item['menu_code'] ?? '') === 'grp.integration' && $is_superadmin);
       $is_active    = _is_sidebar_item_active($item, $active_menu, $current_uri);
-      $child_active = $has_children && _has_active_child_sidebar($item['children'], $active_menu, $current_uri);
+      $child_active = ($has_children && _has_active_child_sidebar($item['children'], $active_menu, $current_uri))
+        || ((string)($item['menu_code'] ?? '') === 'grp.integration' && $active_menu === 'notification.center');
             $icon_class   = _resolve_menu_icon($item);
             $label        = htmlspecialchars($item['menu_label'] ?? '');
             $menu_id      = (int)($item['id'] ?? 0);
@@ -152,7 +154,7 @@ if (!function_exists('render_menu_tree')) {
             // tree legacy yang lebih dalam tidak kembali ke CSS bawaan tema.
             $visual_depth = min(3, max(0, $depth));
 
-            if ($has_children) {
+            if ($has_children || $has_virtual_notification) {
                 // Menu group dengan sub-items
                 $open_class = $child_active ? 'open active current-path' : (($is_active) ? 'open active' : '');
                 ?>
@@ -173,7 +175,12 @@ if (!function_exists('render_menu_tree')) {
                     <?php endif; ?>
                   </a>
                   <ul class="menu-sub sidebar-menu-sub sidebar-children-depth-<?= min(3, $visual_depth + 1) ?>">
-                    <?php render_menu_tree($item['children'], $active_menu, $current_uri, $depth + 1, $fav_map); ?>
+                    <?php render_menu_tree((array)($item['children'] ?? []), $active_menu, $current_uri, $depth + 1, $fav_map, $is_superadmin); ?>
+                    <?php if (($item['menu_code'] ?? '') === 'grp.integration' && $is_superadmin): ?>
+                    <li class="menu-item sidebar-menu-item sidebar-depth-1 <?= $active_menu === 'notification.center' ? 'active' : '' ?>" data-sidebar-depth="1">
+                      <a href="<?= site_url('notification-center') ?>" class="menu-link"><i class="menu-icon tf-icons ri ri-notification-4-line"></i><div class="flex-grow-1">Pusat Notifikasi</div></a>
+                    </li>
+                    <?php endif; ?>
                   </ul>
                 </li>
                 <?php
@@ -345,7 +352,15 @@ $sb_logo_url = $sb_logo_url !== '' ? $sb_logo_url : (is_file(FCPATH . 'assets/im
       <li data-sidebar-favorites-divider<?= empty($sidebar_favorites) ? ' hidden' : '' ?>><hr class="menu-divider my-1 opacity-25"></li>
 
       <!-- Main company menus -->
-      <?php render_menu_tree($sidebar_main ?? [], $active_menu, $sb_current_uri, 0, $sb_fav_map); ?>
+      <?php if (!empty($current_user['is_superadmin'])): ?>
+      <li class="menu-header small text-uppercase"><span class="menu-header-text">Pusat Admin</span></li>
+      <li class="menu-item sidebar-menu-item sidebar-depth-0 <?= $active_menu === 'admin.inbox' ? 'active' : '' ?>">
+        <a href="<?= site_url('admin-inbox') ?>" class="menu-link">
+          <i class="menu-icon tf-icons ri ri-inbox-2-line"></i><div class="flex-grow-1">Kotak Masuk</div>
+        </a>
+      </li>
+      <?php endif; ?>
+      <?php render_menu_tree($sidebar_main ?? [], $active_menu, $sb_current_uri, 0, $sb_fav_map, !empty($current_user['is_superadmin'])); ?>
 
     <?php else: ?>
     <!-- ========================================================== -->
@@ -358,7 +373,7 @@ $sb_logo_url = $sb_logo_url !== '' ? $sb_logo_url : (is_file(FCPATH . 'assets/im
         </span>
       </li>
 
-      <?php render_menu_tree($sidebar_my ?? [], $active_menu, $sb_current_uri, 0, $sb_fav_map); ?>
+      <?php render_menu_tree($sidebar_my ?? [], $active_menu, $sb_current_uri, 0, $sb_fav_map, !empty($current_user['is_superadmin'])); ?>
 
     <?php endif; ?>
 

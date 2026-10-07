@@ -25,12 +25,9 @@ $avatar_bg     = $avatar_colors[ord($initials) % count($avatar_colors)];
   <!-- Right side -->
   <ul class="navbar-nav flex-row align-items-center gap-1 pe-1">
 
-    <!-- Notifikasi -->
-    <li class="nav-item">
-      <a class="nav-link p-2 position-relative" href="javascript:void(0)" title="Notifikasi">
-        <i class="ri ri-notification-3-line" style="font-size:1.2rem;color:#897a75;"></i>
-      </a>
-    </li>
+    <?php if ($is_super): ?><li class="nav-item">
+      <?php $this->load->view('layout/admin_inbox_bell', get_defined_vars()); ?>
+    </li><?php endif; ?>
 
     <!-- User dropdown -->
     <li class="nav-item dropdown">

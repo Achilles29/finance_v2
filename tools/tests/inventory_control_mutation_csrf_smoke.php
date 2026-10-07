@@ -408,6 +408,25 @@ inventory_control_mutation_csrf_check(
     strpos($controller, "private const INVENTORY_CONTROL_MUTATION_CSRF_NAME = 'inventory_control_mutation_csrf';") !== false,
     'controller defines the scoped inventory mutation field name'
 );
+inventory_control_mutation_csrf_check(
+    strpos($controller, "'component_daily_recon_csrf_token' => \$componentReconCsrf") !== false
+        && strpos($controller, "private function component_daily_recon_csrf_token(): string") !== false,
+    'deficit pages receive the session-scoped component Daily Recon token'
+);
+$deficitDetailSource = (string)@file_get_contents($root . '/application/views/inventory/stock_deficit_detail.php');
+$deficitIndexSource = (string)@file_get_contents($root . '/application/views/inventory/stock_deficit_index.php');
+inventory_control_mutation_csrf_check(
+    strpos($deficitDetailSource, "headers['X-Production-Component-Daily-Recon-Csrf'] = componentReconCsrf") !== false
+        && strpos($deficitIndexSource, "headers['X-Production-Component-Daily-Recon-Csrf'] = componentReconCsrf") !== false,
+    'component deficit recon requests send the required Daily Recon CSRF header'
+);
+inventory_control_mutation_csrf_check(
+    strpos($deficitDetailSource, "production/component-daily-recon/step-up/verify") !== false
+        && strpos($deficitDetailSource, "payload.step_up_proof = String(verifyData.step_up_proof)") !== false
+        && strpos($deficitIndexSource, "production/component-daily-recon/step-up/verify") !== false
+        && strpos($deficitIndexSource, "payload.step_up_proof = String(verifyData.step_up_proof)") !== false,
+    'component deficit recon obtains and submits the one-time step-up proof'
+);
 
 foreach ($writerMethods as $method => $requiresSuperadmin) {
     $block = inventory_control_mutation_csrf_method_block($controller, $method);

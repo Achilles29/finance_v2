@@ -1,0 +1,52 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '../..');
+const view = fs.readFileSync(`${root}/application/views/pos/online_food_pricing.php`, 'utf8');
+const controller = fs.readFileSync(`${root}/application/controllers/Pos.php`, 'utf8');
+const model = fs.readFileSync(`${root}/application/models/Online_food_pricing_model.php`, 'utf8');
+const onlineFoodTabs = fs.readFileSync(`${root}/application/views/pos/_online_food_tabs.php`, 'utf8');
+const sidebarMigration = fs.readFileSync(`${root}/sql/2026-10-06a_online_food_pricing_sidebar.sql`, 'utf8');
+
+assert.match(view, /data-tab="default"[\s\S]*Harga Default/);
+assert.match(view, /data-tab="promo"[\s\S]*Simulasi Promo/);
+assert.match(view, /data-tab="safe"[\s\S]*Harga Aman/);
+assert.match(view, /data-ofp-recalculate>Hitung ulang/);
+assert.match(view, /Reset filter/);
+assert.match(view, /name="settings\[/);
+assert.match(view, /Harga pasang dihitung mundur agar uang cair minimal menutup Harga \+ Packaging/);
+assert.match(view, /calc\.solvePrice\(total,fee,feeBases\[key\],activePromos/);
+assert.match(view, /ofp-table th:nth-child\(4\),\.ofp-table td\.ofp-total\{width:165px;min-width:165px\}/);
+assert.match(view, /color:#fff!important/);
+assert.match(view, /data-list-price/);
+assert.match(view, /data-cash/);
+assert.match(view, /data-delta/);
+assert.match(view, /Potongan efektif sampai cair/);
+assert.doesNotMatch(view, /Rp35\.500 × 90% = Rp31\.950 cair/);
+assert.match(view, /HPP Live/i);
+assert.match(view, /data-pack-select/);
+assert.match(view, /overflow:auto[^}]*overscroll-behavior:contain/);
+assert.doesNotMatch(view, /content-footer\{display:none/);
+assert.doesNotMatch(view, /Rumus: harga pasang/);
+assert.doesNotMatch(view, /Pengaturan hanya berlaku untuk tab/);
+assert.match(view, /\.ofp-pane\.active\{display:flex!important;flex-direction:column;height:calc\(100dvh \+ 140px\)/);
+assert.match(view, /\.ofp-table-scroll\{display:block;flex:1 1 auto;height:0!important/);
+assert.match(view, /\.ofp-rate-grid\{grid-template-columns:repeat\(3,minmax\(0,1fr\)\);min-width:0\}/);
+assert.match(view, /html:has\(\.ofp\),body:has\(\.ofp\)\{height:auto!important;min-height:100%!important;overflow-x:hidden!important;overflow-y:auto!important\}/);
+assert.match(view, /\.layout-wrapper:has\(\.ofp\)\{display:block!important;height:auto!important;min-height:100dvh!important;overflow:visible!important\}/);
+assert.match(view, /\.content-wrapper:has\(\.ofp\)\{display:block!important;height:auto!important;min-height:calc\(100dvh - 68px\)!important;max-height:none!important;overflow:visible!important/);
+assert.match(view, /\.ofp-table\{border-collapse:separate!important;border-spacing:0!important\}/);
+assert.match(view, /\.ofp-table thead th\{position:sticky!important;top:0;z-index:20/);
+assert.match(view, /\.ofp-result\{min-width:220px\}/);
+assert.match(controller, /resolve_live_availability\(0, \(int\)\$productRow\['id'\]/);
+assert.match(model, /order_by\('p\.product_name', 'ASC'\)/);
+assert.match(model, /classification_name/);
+assert.match(model, /cup ice take away/);
+assert.doesNotMatch(onlineFoodTabs, /pos\/online-food\/pricing/);
+assert.match(sidebarMigration, /pos\.online_food\.pricing/);
+assert.doesNotMatch(view, /data-ofp-product/);
+
+console.log('PASS: mass product pricing UI contract');

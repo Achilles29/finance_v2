@@ -10,9 +10,10 @@ $settingsMutationCsrf = (string)($wa_settings_mutation_csrf ?? '');
       <h4 class="mb-1 fw-bold"><i class="ri ri-settings-3-line me-1"></i>Pengaturan WA Bot</h4>
       <p class="text-muted mb-0 small">Atur penerima notifikasi, sambungkan WhatsApp, dan periksa bot melalui tab berikut.</p>
     </div>
-    <a href="<?= site_url('wa/guide') ?>" class="btn btn-outline-info btn-sm">
-      <i class="ri ri-book-open-line me-1"></i>Panduan Instalasi & Penggunaan
-    </a>
+    <div class="d-flex flex-wrap gap-2">
+      <a href="<?= site_url('notification-center') ?>" class="btn btn-danger btn-sm"><i class="ri ri-notification-4-line me-1"></i>Pengaturan Notifikasi WA & Telegram</a>
+      <a href="<?= site_url('wa/guide') ?>" class="btn btn-outline-info btn-sm"><i class="ri ri-book-open-line me-1"></i>Panduan Instalasi & Penggunaan</a>
+    </div>
   </div>
 
   <?php if ($flash = $this->session->flashdata('success')): ?>
@@ -22,7 +23,7 @@ $settingsMutationCsrf = (string)($wa_settings_mutation_csrf ?? '');
   <?php endif; ?>
 
   <ul class="nav nav-pills flex-wrap gap-2 mb-3" id="wa-settings-tabs" role="tablist" aria-label="Bagian pengaturan WhatsApp">
-    <li class="nav-item" role="presentation"><button class="nav-link active" id="wa-tab-notifications" data-bs-toggle="pill" data-bs-target="#wa-notifications" type="button" role="tab" aria-controls="wa-notifications" aria-selected="true"><i class="ri ri-notification-3-line me-1" aria-hidden="true"></i>Notifikasi</button></li>
+    <li class="nav-item" role="presentation"><button class="nav-link active" id="wa-tab-notifications" data-bs-toggle="pill" data-bs-target="#wa-notifications" type="button" role="tab" aria-controls="wa-notifications" aria-selected="true"><i class="ri ri-notification-3-line me-1" aria-hidden="true"></i>Notifikasi · Atur WA/Telegram</button></li>
     <li class="nav-item" role="presentation"><button class="nav-link" id="wa-tab-connection" data-bs-toggle="pill" data-bs-target="#wa-connection" type="button" role="tab" aria-controls="wa-connection" aria-selected="false"><i class="ri ri-qr-code-line me-1" aria-hidden="true"></i>Koneksi & QR</button></li>
     <li class="nav-item" role="presentation"><button class="nav-link" id="wa-tab-testing" data-bs-toggle="pill" data-bs-target="#wa-testing" type="button" role="tab" aria-controls="wa-testing" aria-selected="false"><i class="ri ri-wifi-line me-1" aria-hidden="true"></i>Pengujian</button></li>
     <li class="nav-item" role="presentation"><button class="nav-link" id="wa-tab-technical" data-bs-toggle="pill" data-bs-target="#wa-technical" type="button" role="tab" aria-controls="wa-technical" aria-selected="false"><i class="ri ri-tools-line me-1" aria-hidden="true"></i>Teknis & pemulihan</button></li>

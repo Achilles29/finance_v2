@@ -658,6 +658,7 @@ foreach ($detailLines as $ln) {
   </div>
 </div>
 
+<script src="<?php echo base_url('assets/js/inventory-deficit-resolution.js'); ?>"></script>
 <script>
 (function () {
   var editMode = <?php echo $editMode ? 'true' : 'false'; ?>;
@@ -1583,20 +1584,30 @@ foreach ($detailLines as $ln) {
     return true;
   }
 
-  async function submitPurchase(header, submitLines, btnSave) {
+  async function submitPurchase(header, submitLines, btnSave, deficitChoices, challengeCount) {
+    deficitChoices = deficitChoices || {};
+    challengeCount = Number(challengeCount || 0);
     var origHtml = btnSave.innerHTML;
     btnSave.disabled = true;
     btnSave.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Menyimpan...';
     var stockInput = JSON.stringify(stockControlInput());
-    if (!isPaymentOnlyEditMode && !(await stockControl.confirmBeforeSave())) { btnSave.disabled=false; btnSave.innerHTML=origHtml; return; }
-    if (stockInput !== JSON.stringify(stockControlInput())) { alertMsg('warning','Barang atau tujuan berubah; periksa dan simpan ulang.'); btnSave.disabled=false; btnSave.innerHTML=origHtml; return; }
-    fetch(storeUrl, {
+    if (challengeCount === 0 && !isPaymentOnlyEditMode && !(await stockControl.confirmBeforeSave())) { btnSave.disabled=false; btnSave.innerHTML=origHtml; return; }
+    if (challengeCount === 0 && stockInput !== JSON.stringify(stockControlInput())) { alertMsg('warning','Barang atau tujuan berubah; periksa dan simpan ulang.'); btnSave.disabled=false; btnSave.innerHTML=origHtml; return; }
+    return fetch(storeUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Purchase-Mutation-CSRF': <?php echo json_encode($purchaseMutationCsrfToken); ?> },
-      body: JSON.stringify({ header: header, lines: submitLines })
+      body: JSON.stringify({ header: Object.assign({}, header, { deficit_resolution_choices: deficitChoices }), lines: submitLines })
     })
     .then(parseJsonResponse)
     .then(function (res) {
+      if (res.status === 409 && res.json && res.json.code === 'DEFICIT_RESOLUTION_REQUIRED') {
+        if (challengeCount >= 30) throw new Error('Terlalu banyak profil defisit untuk diproses sekaligus.');
+        return window.InventoryDeficitResolution.choose(res.json.deficits || [], 'MATERIAL').then(function (mode) {
+          if (!mode) return { handled: true, cancelled: true };
+          deficitChoices[res.json.identity_key] = mode;
+          return submitPurchase(header, submitLines, btnSave, deficitChoices, challengeCount + 1).then(function () { return { handled: true }; });
+        });
+      }
       if (res.status >= 400 || !res.json || !res.json.ok) {
         throw new Error((res.json && res.json.message) ? res.json.message : 'Gagal simpan PO');
       }

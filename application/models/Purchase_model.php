@@ -18962,7 +18962,7 @@ class Purchase_model extends CI_Model
         return $this->evaluateOrderDataEditability($order);
     }
 
-    public function update_order_status(int $purchaseOrderId, string $newStatus, int $userId, string $sourceIp = ''): array
+    public function update_order_status(int $purchaseOrderId, string $newStatus, int $userId, string $sourceIp = '', array $deficitResolutionChoices = []): array
     {
         if ($purchaseOrderId <= 0 || !$this->db->table_exists('pur_purchase_order')) {
             return [
@@ -19022,14 +19022,16 @@ class Purchase_model extends CI_Model
                 $receiptPosting = $this->autoPostOutstandingReceiptOnStatusReached(
                     $order,
                     $userId,
-                    $sourceIp
+                    $sourceIp,
+                    '',
+                    $deficitResolutionChoices
                 );
                 if (!($receiptPosting['ok'] ?? false)) {
                     $this->db->trans_rollback();
                     return [
                         'ok' => false,
                         'message' => (string)($receiptPosting['message'] ?? 'Gagal sinkronisasi dampak stok untuk status PAID.'),
-                    ];
+                    ] + array_intersect_key($receiptPosting, array_flip(['code', 'deficits', 'identity', 'identity_key']));
                 }
                 $receiptPostingData = (array)($receiptPosting['data'] ?? []);
 
@@ -19193,14 +19195,16 @@ class Purchase_model extends CI_Model
             $receiptPosting = $this->autoPostOutstandingReceiptOnStatusReached(
                 $order,
                 $userId,
-                $sourceIp
+                $sourceIp,
+                '',
+                $deficitResolutionChoices
             );
             if (!($receiptPosting['ok'] ?? false)) {
                 $this->db->trans_rollback();
                 return [
                     'ok' => false,
                     'message' => (string)($receiptPosting['message'] ?? 'Gagal memposting dampak stok saat update status.'),
-                ];
+                ] + array_intersect_key($receiptPosting, array_flip(['code', 'deficits', 'identity', 'identity_key']));
             }
             $receiptPostingData = (array)($receiptPosting['data'] ?? []);
         }
@@ -19320,7 +19324,7 @@ class Purchase_model extends CI_Model
         ];
     }
 
-    private function autoPostOutstandingReceiptOnStatusReached(array $order, int $userId, string $sourceIp = ''): array
+    private function autoPostOutstandingReceiptOnStatusReached(array $order, int $userId, string $sourceIp = '', string $deficitResolutionMode = '', array $deficitResolutionChoices = []): array
     {
         $purchaseOrderId = (int)($order['id'] ?? 0);
         if ($purchaseOrderId <= 0) {
@@ -19399,6 +19403,8 @@ class Purchase_model extends CI_Model
                 'receipt_date' => $autoReceiptDate,
                 'destination_type' => $destinationType,
                 'destination_division_id' => $destinationDivisionId,
+                'deficit_resolution_mode' => $deficitResolutionMode,
+                'deficit_resolution_choices' => $deficitResolutionChoices,
                 'notes' => 'Auto receipt saat status PO mencapai RECEIVED/PAID',
             ],
             'lines' => $receiptLines,
@@ -19409,7 +19415,7 @@ class Purchase_model extends CI_Model
             return [
                 'ok' => false,
                 'message' => (string)($postReceipt['message'] ?? 'Gagal auto-post receipt saat status PO mencapai RECEIVED/PAID.'),
-            ];
+            ] + array_intersect_key($postReceipt, array_flip(['code', 'deficits', 'identity', 'identity_key']));
         }
 
         return [
@@ -20420,7 +20426,6 @@ class Purchase_model extends CI_Model
             if ($receiptId <= 0) {
                 continue;
             }
-
             $scope = strtoupper((string)($receipt['destination_type'] ?? '')) === 'GUDANG' ? 'WAREHOUSE' : 'DIVISION';
             $divisionId = $scope === 'DIVISION' ? $this->nullableInt($receipt['destination_division_id'] ?? null) : null;
             $destinationType = $scope === 'DIVISION' ? $this->normalizeDestination((string)($receipt['destination_type'] ?? '')) : null;
@@ -21168,6 +21173,18 @@ class Purchase_model extends CI_Model
             $receiptId = (int)($receipt['id'] ?? 0);
             if ($receiptId <= 0) {
                 continue;
+            }
+            if ($this->db->table_exists('inv_stock_deficit_settlement')) {
+                $resolvedDeficits = $this->db->from('inv_stock_deficit_settlement')
+                    ->where('source_table', 'pur_purchase_receipt')
+                    ->where('source_id', $receiptId)
+                    ->count_all_results();
+                if ($resolvedDeficits > 0) {
+                    return [
+                        'ok' => false,
+                        'message' => 'Receipt ' . (string)($receipt['receipt_no'] ?? ('#' . $receiptId)) . ' sudah menyelesaikan defisit stok. Void diblokir agar settlement dan movement tidak terpisah; lakukan reversal settlement ter-audit terlebih dahulu.',
+                    ];
+                }
             }
 
             $scope = strtoupper((string)($receipt['destination_type'] ?? '')) === 'GUDANG' ? 'WAREHOUSE' : 'DIVISION';
@@ -22499,12 +22516,12 @@ class Purchase_model extends CI_Model
             ];
         }
 
-        $rollback = function (string $message): array {
+        $rollback = function (string $message, array $details = []): array {
             $this->db->trans_rollback();
-            return [
+            return array_merge([
                 'ok' => false,
                 'message' => $message,
-            ];
+            ], $details);
         };
 
         $orderQuery = $this->db->query(
@@ -22691,6 +22708,7 @@ class Purchase_model extends CI_Model
             $unitPrice = (float)($poLine['unit_price'] ?? 0);
             $unitCost = $factor > 0 ? round($unitPrice / $factor, 6) : 0;
 
+            $lotResult = ['ok' => true, 'data' => []];
             if (!empty($stockWriteCtx['uses_material_fifo'])) {
                 $lotResult = $this->materialfifomanager->registerReceiptInboundLot([
                     'location_scope' => $movementScope,
@@ -22706,6 +22724,10 @@ class Purchase_model extends CI_Model
                     'qty_content_in' => $qtyContentReceived,
                     'unit_cost' => $unitCost,
                     'resolve_open_deficit' => true,
+                    'require_deficit_resolution_choice' => $movementScope === 'DIVISION',
+                    'deficit_resolution_mode' => (string)($header['deficit_resolution_mode'] ?? ''),
+                    'deficit_resolution_choices' => (array)($header['deficit_resolution_choices'] ?? []),
+                    'deficit_display_label' => trim($profileName . ' ' . (string)($poLine['snapshot_brand_name'] ?? '')),
                     'source_module' => 'PURCHASE_RECEIPT',
                     'source_table' => 'pur_purchase_receipt',
                     'source_id' => $receiptId,
@@ -22715,7 +22737,7 @@ class Purchase_model extends CI_Model
                     'created_by' => $userId > 0 ? $userId : null,
                 ]);
                 if (!($lotResult['ok'] ?? false)) {
-                    return $rollback((string)($lotResult['message'] ?? 'Gagal membuat lot FIFO inbound untuk receipt.'));
+                    return $rollback((string)($lotResult['message'] ?? 'Gagal membuat lot FIFO inbound untuk receipt.'), array_intersect_key($lotResult, array_flip(['code', 'deficits', 'identity', 'identity_key'])));
                 }
 
                 $lotId = (int)($lotResult['data']['lot_id'] ?? 0);
@@ -22769,6 +22791,35 @@ class Purchase_model extends CI_Model
 
             if (!($ledger['ok'] ?? false)) {
                 return $rollback((string)($ledger['message'] ?? 'Gagal posting inventory ledger.'));
+            }
+
+            if (!empty($stockWriteCtx['uses_material_fifo']) && $movementScope === 'DIVISION') {
+                $deficitConsumption = $this->materialfifomanager->consumeSettledInboundDeficit([
+                    'deficit_settlement' => $lotResult['data']['deficit_settlement'] ?? [],
+                    'identity' => [
+                        'division_id' => $destinationDivisionId,
+                        'destination_type' => $destinationType,
+                        'item_id' => $stockItemId,
+                        'material_id' => $stockMaterialId,
+                        'buy_uom_id' => $this->nullableInt($poLine['buy_uom_id'] ?? null),
+                        'content_uom_id' => $this->nullableInt($poLine['content_uom_id'] ?? null),
+                        'profile_key' => $effectiveProfileKey,
+                    ],
+                    'source_table' => 'pur_purchase_receipt',
+                    'source_id' => $receiptId,
+                    'source_line_id' => $receiptLineId,
+                    'movement_date' => $receiptDate,
+                    'content_per_buy' => $factor,
+                    'profile_name' => $profileName,
+                    'profile_brand' => $poLine['snapshot_brand_name'] ?? null,
+                    'profile_description' => $poLine['snapshot_line_description'] ?? null,
+                    'profile_buy_uom_code' => $poLine['snapshot_buy_uom_code'] ?? null,
+                    'profile_content_uom_code' => $poLine['snapshot_content_uom_code'] ?? null,
+                    'created_by' => $userId > 0 ? $userId : null,
+                ]);
+                if (!($deficitConsumption['ok'] ?? false)) {
+                    return $rollback((string)($deficitConsumption['message'] ?? 'Gagal mengurangi inbound untuk menutup defisit.'));
+                }
             }
 
             $currentReceiptQtyByPoLine[$poLineId] = round($alreadyReceived + $qtyBuyReceived, 4);
@@ -23479,6 +23530,75 @@ class Purchase_model extends CI_Model
                 ],
             ],
         ];
+    }
+
+    /** Append verified division-request lines only to its matching, still-open vendor PO. */
+    public function append_division_request_lines(int $purchaseOrderId, array $lines, int $vendorId, int $userId, string $sourceIp = ''): array
+    {
+        if ($purchaseOrderId <= 0 || $vendorId <= 0 || !$lines) return ['ok'=>false,'message'=>'PO tujuan atau rincian tambahan tidak valid.'];
+        $this->db->trans_begin();
+        $order = $this->db->query('SELECT * FROM pur_purchase_order WHERE id=? FOR UPDATE',[$purchaseOrderId])->row_array();
+        if (!$order || strtoupper((string)($order['status'] ?? '')) !== 'DRAFT' || (int)($order['vendor_id'] ?? 0) !== $vendorId) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>'PO vendor sudah berubah atau bukan draft. Tidak ada rincian yang ditambahkan.'];
+        }
+        $typeRule = $this->getPurchaseTypeRule((int)($order['purchase_type_id'] ?? 0));
+        if (!$typeRule) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>'Aturan purchase type PO tidak tersedia.'];
+        }
+        $isStockPurchase = (int)($typeRule['affects_inventory'] ?? 0) === 1
+            && strtoupper(trim((string)($typeRule['destination_behavior'] ?? 'REQUIRED'))) !== 'NONE';
+        $last = $this->db->select('COALESCE(MAX(line_no),0) AS max_line_no',false)
+            ->from('pur_purchase_order_line')->where('purchase_order_id',$purchaseOrderId)->get()->row_array();
+        $lineNo = (int)($last['max_line_no'] ?? 0) + 1;
+        foreach ($lines as $line) {
+            $built = $this->buildLinePayload((array)$line,$vendorId,$isStockPurchase);
+            if (!($built['ok'] ?? false)) {
+                $this->db->trans_rollback();
+                return ['ok'=>false,'message'=>'Baris tambahan tidak valid: '.(string)($built['message'] ?? '-')];
+            }
+            $data = (array)$built['data'];
+            $data['purchase_order_id'] = $purchaseOrderId;
+            $data['line_no'] = $lineNo++;
+            $this->db->insert('pur_purchase_order_line',$data);
+            $lineId = (int)$this->db->insert_id();
+            if ($lineId <= 0) {
+                $this->db->trans_rollback();
+                return ['ok'=>false,'message'=>'Gagal menambahkan rincian ke PO vendor.'];
+            }
+            $this->upsertCatalogFromLine($vendorId,(string)($order['request_date'] ?? date('Y-m-d')),$purchaseOrderId,$lineId,$data);
+        }
+        $totalLines = $this->db->select('qty_buy,unit_price,discount_percent,tax_percent,line_subtotal')
+            ->from('pur_purchase_order_line')->where('purchase_order_id',$purchaseOrderId)->get()->result_array();
+        $subtotal=0.0; $discountAmount=0.0; $taxAmount=0.0;
+        foreach ($totalLines as $totalLine) {
+            $gross=(float)$totalLine['qty_buy']*(float)$totalLine['unit_price'];
+            $net=$gross*(1-((float)$totalLine['discount_percent']/100));
+            $subtotal+=(float)$totalLine['line_subtotal'];
+            $discountAmount+=max(0,$gross-$net);
+            $taxAmount+=$net*((float)$totalLine['tax_percent']/100);
+        }
+        $subtotal=round($subtotal,2); $discountAmount=round($discountAmount,2); $taxAmount=round($taxAmount,2);
+        $updated = $this->db->where('id',$purchaseOrderId)->where('status','DRAFT')->update('pur_purchase_order',[
+            'subtotal'=>$subtotal,'tax_amount'=>$taxAmount,'discount_amount'=>$discountAmount,'grand_total'=>$subtotal,
+        ]);
+        if ($updated === false || $this->db->trans_status() === false) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>'Gagal memperbarui total PO setelah penambahan rincian.'];
+        }
+        $log = $this->writePurchaseTxnLog([
+            'purchase_order_id'=>$purchaseOrderId,'action_code'=>'DIVISION_REQUEST_LINES_APPENDED',
+            'status_before'=>'DRAFT','status_after'=>'DRAFT','transaction_no'=>(string)($order['po_no'] ?? ''),
+            'ref_table'=>'pur_purchase_order','ref_id'=>$purchaseOrderId,'amount'=>$subtotal,
+            'payload'=>['vendor_id'=>$vendorId,'added_line_count'=>count($lines),'line_count'=>$lineNo-1,'subtotal'=>$subtotal],
+            'notes'=>'Rincian pengajuan divisi ditambahkan ke PO draft vendor yang sama.','created_by'=>$userId,
+        ]);
+        if (!($log['ok'] ?? false) || $this->db->trans_status() === false || !$this->db->trans_commit()) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>(string)($log['message'] ?? 'Gagal mencatat audit penambahan rincian PO.')];
+        }
+        return ['ok'=>true,'data'=>['purchase_order_id'=>$purchaseOrderId,'po_no'=>(string)($order['po_no'] ?? ''),'vendor_id'=>$vendorId,'line_count'=>$lineNo-1,'grand_total'=>$subtotal,'appended'=>true]];
     }
 
     public function update_order_with_lines(int $purchaseOrderId, array $header, array $lines, int $userId, string $sourceIp = ''): array

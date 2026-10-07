@@ -203,6 +203,7 @@ class ComponentStockWriter
         $originalDbDebug = isset($db->db_debug) ? (bool)$db->db_debug : false;
         $db->db_debug = false;
         $db->trans_start();
+        $deficitResolutionChallenge = null;
         try {
             $this->ci->load->library('InventoryAdjustmentGuard');
             $locked = $this->ci->inventoryadjustmentguard->lock('COMPONENT', $sourceId, 'DRAFT', $movementDate);
@@ -851,13 +852,58 @@ class ComponentStockWriter
                 'lot_no' => $outputLotNo,
                 'receipt_date' => $movementDate,
                 'resolve_open_deficit' => true,
+                'require_deficit_resolution_choice' => true,
+                'deficit_resolution_choices' => (array)($header['deficit_resolution_choices'] ?? []),
+                'deficit_display_label' => (string)($header['component_name'] ?? ('Component #' . $componentIdOutput)),
                 'source_module' => 'PRODUCTION_BATCH',
                 'source_table' => 'inv_component_batch',
                 'source_id' => $sourceId > 0 ? $sourceId : null,
                 'source_line_id' => null,
             ]);
             if (!($lotRegister['ok'] ?? false)) {
+                if (($lotRegister['code'] ?? '') === 'DEFICIT_RESOLUTION_REQUIRED') {
+                    $deficitResolutionChallenge = array_intersect_key($lotRegister, array_flip(['code', 'deficits', 'identity', 'identity_key']));
+                }
                 throw new RuntimeException((string)($lotRegister['message'] ?? 'Registrasi lot component gagal.'));
+            }
+
+            $deficitSettlement = (array)($lotRegister['data']['deficit_settlement'] ?? []);
+            $deficitQtyToConsume = round((float)($deficitSettlement['settled_qty'] ?? 0), 4);
+            if (($deficitSettlement['resolution_mode'] ?? '') === 'CONSUME_INBOUND' && $deficitQtyToConsume > 0.0001) {
+                $deficitIssue = $this->ci->componentlotmanager->consumeUsage([
+                    'issue_date' => $movementDate,
+                    'location_type' => $locationType,
+                    'division_id' => $divisionId,
+                    'component_id' => $componentIdOutput,
+                    'uom_id' => $uomIdOutput,
+                    'lot_id' => (int)($lotRegister['data']['lot_id'] ?? 0),
+                    'qty_out' => $deficitQtyToConsume,
+                    'source_module' => 'INVENTORY_DEFICIT_SETTLEMENT',
+                    'source_table' => 'inv_deficit_inbound_inv_component_batch',
+                    'source_id' => $sourceId,
+                    'notes' => 'Stok hasil produksi dipakai menutup defisit component terdahulu.',
+                ]);
+                if (!($deficitIssue['ok'] ?? false)) {
+                    throw new RuntimeException((string)($deficitIssue['message'] ?? 'Gagal mengurangi lot component untuk menutup defisit.'));
+                }
+                $deficitIssueData = (array)($deficitIssue['data'] ?? []);
+                $this->post_single_movement([
+                    'movement_date' => $movementDate,
+                    'location_type' => $locationType,
+                    'division_id' => $divisionId,
+                    'component_id' => $componentIdOutput,
+                    'uom_id' => $uomIdOutput,
+                    'movement_type' => 'USAGE',
+                    'qty' => $deficitQtyToConsume,
+                    'unit_cost' => (float)($deficitIssueData['avg_unit_cost'] ?? $unitCostOutput),
+                    'total_cost' => (float)($deficitIssueData['total_cost'] ?? round($deficitQtyToConsume * $unitCostOutput, 2)),
+                    'source_module' => 'INVENTORY_DEFICIT_SETTLEMENT',
+                    'source_table' => 'inv_component_batch',
+                    'source_id' => $sourceId,
+                    'source_line_id' => null,
+                    'notes' => 'Inbound component dikurangi untuk menutup defisit terdahulu.',
+                    'actor_employee_id' => $actorEmployeeId,
+                ]);
             }
 
             $statusUpdated = $db
@@ -882,7 +928,7 @@ class ComponentStockWriter
 
         } catch (RuntimeException $e) {
             $db->trans_rollback();
-            return ['ok' => false, 'message' => $e->getMessage()];
+            return array_merge(['ok' => false, 'message' => $e->getMessage()], $deficitResolutionChallenge ?? []);
         } catch (Throwable $e) {
             $db->trans_rollback();
             log_message('error', 'ComponentStockWriter::post_batch fatal: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());

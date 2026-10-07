@@ -671,31 +671,31 @@ chmod +x <?php echo $root; ?>/scripts/replication/*.sh</div>
     <i class="ri ri-arrow-down-s-line guide-toggle-icon"></i>
   </div>
   <div class="guide-chapter-body">
-    <p class="small text-muted mb-3">Cocok jika kamu punya 2 server di hosting yang berbeda. Keduanya punya IP publik.</p>
-    <div class="guide-ok mb-3">Sebagian besar langkah sekarang bisa dilakukan via UI — tidak perlu masuk terminal.</div>
+    <p class="small text-muted mb-3">Gunakan alur ini untuk menghubungkan dua server. Pengaturan replikasi dan SSH tunnel dilakukan dari halaman ini; terminal hanya diperlukan bila UI menyatakan ada pemasangan keamanan satu kali yang belum tersedia.</p>
+    <div class="guide-note mb-3"><strong>Bedakan alamatnya:</strong> alamat database adalah host MySQL Server 1 (contoh <code>core.namuacoffee.com</code>). Alamat SSH adalah host untuk masuk ke Server 1 (contoh <code>vs.namuacoffee.com</code>, port SSH <code>22</code>). Jangan isi alamat SSH pada kolom host database.</div>
 
     <div class="fw-bold small mb-2">Di Server Utama (Server 1):</div>
     <ol class="guide-step-list">
       <li>
         <div class="snum">1</div>
         <div class="sbody">
-          <div class="stitle">Tab "Server Cadangan" → pilih "Server Utama (1)" → klik <strong>Terapkan Konfigurasi MySQL (Server 1)</strong></div>
-          <div class="sdesc">Tombol ini menjalankan <code>SET GLOBAL server_id=1</code>, <code>binlog_format=ROW</code>, <code>auto_increment_offset=1</code>, dll, dan mencoba menulis konfigurasi permanen ke <code>conf.d</code> otomatis.</div>
-          <div class="guide-note">Jika output menampilkan <em>"MySQL perlu di-restart agar log_bin aktif"</em>, jalankan sekali di terminal: <code>sudo systemctl restart mysql</code> — ini hanya diperlukan jika binary logging belum pernah diaktifkan sebelumnya.</div>
+          <div class="stitle">Pilih peran Server Utama (1), simpan, lalu terapkan konfigurasi MySQL</div>
+          <div class="sdesc">Di tab <strong>Server Cadangan</strong>, pilih <strong>Server Utama (1)</strong>, klik <strong>Simpan Pengaturan</strong>, lalu <strong>Terapkan Konfigurasi MySQL (Server 1)</strong>. Tombol ini menerapkan identitas dan pengaturan replikasi server utama.</div>
+          <div class="guide-note">Jika hasilnya meminta MySQL direstart atau binary logging diaktifkan, ikuti instruksi yang ditampilkan. Pastikan dampaknya sebelum me-restart database yang sedang melayani transaksi.</div>
         </div>
       </li>
       <li>
         <div class="snum">2</div>
         <div class="sbody">
-          <div class="stitle">Isi username &amp; password replikasi → klik <strong>Buat User</strong></div>
-          <div class="sdesc">Tombol ini menjalankan <code>CREATE USER</code> + <code>GRANT REPLICATION SLAVE</code> otomatis. Catat password yang kamu isi — dipakai di Server 2.</div>
+          <div class="stitle">Buat akun khusus replikasi</div>
+          <div class="sdesc">Isi username dan password replikasi, lalu klik <strong>Buat User</strong>. Simpan password dengan aman untuk dimasukkan di Server 2. Ini bukan password root atau password database aplikasi.</div>
         </div>
       </li>
       <li>
         <div class="snum">3</div>
         <div class="sbody">
-          <div class="stitle">Klik <strong>Simpan Pengaturan</strong></div>
-          <div class="sdesc">Menyimpan peran server sebagai Server Utama.</div>
+          <div class="stitle">Tampilkan fingerprint SSH Server 1</div>
+          <div class="sdesc">Klik <strong>Fingerprint SSH host Server 1</strong> dan simpan nilai <code>SHA256</code>. Nilai ini akan dicocokkan dari Server 2 untuk memastikan identitas server yang dihubungi.</div>
         </div>
       </li>
     </ol>
@@ -705,38 +705,31 @@ chmod +x <?php echo $root; ?>/scripts/replication/*.sh</div>
       <li>
         <div class="snum">1</div>
         <div class="sbody">
-          <div class="stitle">Tab "Server Cadangan" → pilih "Server Cadangan (2)" → klik <strong>Terapkan Konfigurasi MySQL (Server 2)</strong></div>
-          <div class="sdesc">Menerapkan <code>server_id=2</code>, <code>read_only=ON</code>, <code>auto_increment_offset=2</code>, dll. Sama seperti Server 1 — restart MySQL jika diminta.</div>
+          <div class="stitle">Atur peran dan koneksi Server 2</div>
+          <div class="sdesc">Pilih <strong>Server Cadangan (2)</strong>. Isi alamat database Server 1, port MySQL, serta akun replikasi yang dibuat di Server 1. Aktifkan <strong>koneksi via SSH Tunnel</strong>. Masukkan host SSH Server 1 (contoh <code>vs.namuacoffee.com</code>), port SSH <code>22</code>, user SSH yang diizinkan, port lokal <code>3307</code>, dan port MySQL tujuan <code>3306</code>. Klik <strong>Simpan Pengaturan</strong>.</div>
         </div>
       </li>
       <li>
         <div class="snum">2</div>
         <div class="sbody">
-          <div class="stitle">Import snapshot awal dari Server 1 <span class="guide-tag warning ms-1">Sekali saja</span></div>
-          <div class="sdesc">Ini satu-satunya langkah yang perlu terminal. Jalankan di terminal Server 2:</div>
-          <div class="dbt-code">mysqldump -h IP_SERVER1 -u root -p --single-transaction db_finance | mysql -u root -p db_finance</div>
-          <div class="sdesc mt-1">Atau dengan dua langkah (jika koneksi lambat):</div>
-          <div class="dbt-code"># Di Server 1:
-mysqldump -u root -p --single-transaction --master-data=2 db_finance > /tmp/snap.sql
-scp /tmp/snap.sql user@IP_SERVER2:/tmp/
-
-# Di Server 2:
-mysql -u root -p db_finance &lt; /tmp/snap.sql</div>
+          <div class="stitle">Buat dan izinkan SSH key melalui UI</div>
+          <div class="sdesc">Di Server 2 klik <strong>Buat / Tampilkan Public Key</strong>. Salin <em>baris terbatas untuk authorized_keys</em>, lalu di Server 1 tempel pada bagian <strong>Otorisasi key SSH Server 2</strong> dan klik <strong>Otorisasi Key Tunnel</strong>. Key ini hanya untuk tunnel database, bukan akses shell.</div>
         </div>
       </li>
       <li>
         <div class="snum">3</div>
         <div class="sbody">
-          <div class="stitle">Isi koneksi ke Server 1 → klik <strong>Hubungkan ke Server Utama</strong></div>
-          <div class="sdesc">Isi alamat Server 1, port, user, dan password replikasi dari langkah Server 1 tadi. Tombol ini menjalankan <code>CHANGE MASTER TO</code> + <code>START SLAVE</code> otomatis.</div>
+          <div class="stitle">Verifikasi host dan mulai tunnel</div>
+          <div class="sdesc">Kembali ke Server 2, klik <strong>Periksa Fingerprint SSH</strong>. Cocokkan fingerprint <code>SHA256</code> dengan nilai Server 1 melalui kanal tepercaya, lalu klik <strong>Percayai Host Key</strong>. Jika cocok, klik <strong>Mulai Tunnel</strong> dan <strong>Cek Status Tunnel</strong>.</div>
+          <div class="guide-danger mt-1">Jangan menyetujui fingerprint yang tidak cocok. Jangan membagikan private key atau password database.</div>
         </div>
       </li>
       <li>
         <div class="snum">4</div>
         <div class="sbody">
-          <div class="stitle">Klik <strong>Simpan Pengaturan</strong>, lalu tab "Status &amp; Jalankan" → <strong>Cek Kondisi Sekarang</strong></div>
-          <div class="sdesc">Jika muncul <span style="background:#dcfce7;color:#166534;padding:.1rem .4rem;border-radius:4px;font-size:.75rem;font-weight:700">Sinkron</span> — selesai!</div>
-          <div class="guide-ok mt-1">✓ Data dari Server 1 otomatis tersalin ke Server 2 secara real-time.</div>
+          <div class="stitle">Terapkan, hubungkan, lalu salin data awal bila diperlukan</div>
+          <div class="sdesc">Klik <strong>Terapkan Konfigurasi MySQL</strong>, kemudian <strong>Hubungkan ke Server Utama</strong>. Setelah koneksi berhasil, gunakan <strong>Sinkronisasi Data Awal</strong> hanya jika Server 2 memang perlu diisi dari Server 1. Terakhir, buka tab <strong>Status &amp; Jalankan</strong> dan klik <strong>Cek Kondisi Sekarang</strong>.</div>
+          <div class="guide-ok mt-1">✓ Status <strong>Sinkron</strong> berarti replikasi berjalan otomatis melalui binary log. Sinkronisasi Data Awal tidak perlu dijalankan berulang kali.</div>
         </div>
       </li>
     </ol>
@@ -746,79 +739,17 @@ mysql -u root -p db_finance &lt; /tmp/snap.sql</div>
 <!-- BAB 4 -->
 <div class="guide-chapter">
   <div class="guide-chapter-header" onclick="toggleChap(this)">
-    <div class="chap-title"><span class="chap-num">4</span>Setup Server Cadangan — Laptop Lokal (Tanpa IP Publik)</div>
+    <div class="chap-title"><span class="chap-num">4</span>Menjaga Tunnel dan Memeriksa Sinkronisasi</div>
     <i class="ri ri-arrow-down-s-line guide-toggle-icon"></i>
   </div>
   <div class="guide-chapter-body">
-    <p class="small text-muted mb-3">Laptop bisa jadi server cadangan meski tidak punya IP publik. Laptop <em>menarik</em> data dari server utama via terowongan SSH.</p>
-
-    <div class="guide-note mb-3"><strong>Prinsip kerja:</strong> Laptop buka koneksi ke server, bukan sebaliknya. Selama laptop ada internet dan server bisa diakses, sinkronisasi berjalan.</div>
-
+    <p class="small text-muted mb-3">SSH tunnel berjalan dari Server 2 menuju Server 1. Replikasi database meneruskan perubahan secara otomatis selama tunnel dan koneksi database tersedia.</p>
     <ol class="guide-step-list">
-      <li>
-        <div class="snum">1</div>
-        <div class="sbody">
-          <div class="stitle">Setup Server Utama sama seperti Bab 3 langkah 1 &amp; 2</div>
-          <div class="sdesc">Di server utama: klik <strong>Terapkan Konfigurasi MySQL (Server 1)</strong> dan <strong>Buat User</strong> via tab Server Cadangan.</div>
-        </div>
-      </li>
-      <li>
-        <div class="snum">2</div>
-        <div class="sbody">
-          <div class="stitle">Install MySQL di laptop (jika belum ada)</div>
-          <?php if ($isWin): ?>
-          <div class="sdesc">Download dari mysql.com atau pakai XAMPP yang sudah ada.</div>
-          <?php else: ?>
-          <div class="dbt-code">sudo apt install mysql-server    # Ubuntu/Debian
-sudo brew install mysql          # Mac</div>
-          <?php endif; ?>
-        </div>
-      </li>
-      <li>
-        <div class="snum">3</div>
-        <div class="sbody">
-          <div class="stitle">Import snapshot database ke laptop <span class="guide-tag warning ms-1">Sekali saja</span></div>
-          <div class="sdesc">Jalankan di terminal laptop (setelah terowongan SSH aktif di langkah 4):</div>
-          <div class="dbt-code">mysqldump -h 127.0.0.1 -P 3307 -u root -p --single-transaction db_finance | mysql -u root -p db_finance</div>
-        </div>
-      </li>
-      <li>
-        <div class="snum">4</div>
-        <div class="sbody">
-          <div class="stitle">Buat terowongan SSH dari Server 2 ke Server 1</div>
-          <div class="sdesc">Tunnel harus berjalan di Server 2, yaitu host yang menjalankan MariaDB slave dan DB Tools:</div>
-          <?php if ($isWin): ?>
-          <div class="dbt-code">ssh -N -L 3307:127.0.0.1:3306 user@IP_SERVER_UTAMA</div>
-          <div class="sdesc">Di Windows bisa juga pakai PuTTY: Connection → SSH → Tunnels → Source: 3307, Destination: 127.0.0.1:3306</div>
-          <?php else: ?>
-          <div class="dbt-code"># Jalankan di laptop, biarkan terminal ini terbuka
-ssh -N -L 3307:127.0.0.1:3306 user@IP_SERVER_UTAMA
-
-# Atau background (tetap jalan meski terminal ditutup):
-autossh -M 0 -fN -L 3307:127.0.0.1:3306 user@IP_SERVER_UTAMA</div>
-          <?php endif; ?>
-        </div>
-      </li>
-      <li>
-        <div class="snum">5</div>
-        <div class="sbody">
-          <div class="stitle">Tab "Server Cadangan" → centang "SSH Tunnel" → isi koneksi → klik <strong>Terapkan Konfigurasi MySQL (Server 2)</strong> → klik <strong>Hubungkan ke Server Utama</strong> → Simpan</div>
-          <div class="sdesc">Isi alamat SSH host, user SSH, port lokal <code>3307</code>. Tombol Hubungkan akan menjalankan <code>CHANGE MASTER TO</code> + <code>START SLAVE</code> via terowongan otomatis.</div>
-        </div>
-      </li>
-      <li>
-        <div class="snum">6</div>
-        <div class="sbody">
-          <div class="stitle">Nyalakan terowongan otomatis saat Server 2 menyala</div>
-          <?php if ($isWin): ?>
-          <div class="sdesc">Buka Task Scheduler → buat task → Trigger: At logon → Action: <code>scripts\replication\tunnel_start.bat</code></div>
-          <?php else: ?>
-          <div class="sdesc">Setelah SSH key dan host key diverifikasi, tambahkan ke crontab root: <code>@reboot <?php echo rtrim(FCPATH, '/'); ?>/scripts/replication/tunnel_start.sh</code></div>
-          <?php endif; ?>
-          <div class="guide-note mt-1">Saat laptop offline, sinkronisasi berhenti sementara. Saat online kembali, otomatis lanjut dari titik terakhir — tidak ada data yang hilang.</div>
-        </div>
-      </li>
+      <li><div class="snum">1</div><div class="sbody"><div class="stitle">Periksa tunnel pada Server 2</div><div class="sdesc">Di tab <strong>Server Cadangan</strong>, klik <strong>Cek Status Tunnel</strong>. Jika tunnel tidak aktif, klik <strong>Mulai Tunnel</strong>. Setelah Server 2 reboot atau koneksi SSH terputus, cek status dan mulai ulang tunnel dari UI.</div></div></li>
+      <li><div class="snum">2</div><div class="sbody"><div class="stitle">Periksa replikasi secara terpisah</div><div class="sdesc">Buka tab <strong>Status &amp; Jalankan</strong> dan klik <strong>Cek Kondisi Sekarang</strong>. Status tunnel hanya menunjukkan jalur SSH tersedia; status replikasi menunjukkan apakah database replica menerima perubahan.</div></div></li>
+      <li><div class="snum">3</div><div class="sbody"><div class="stitle">Jika status menunjukkan masalah</div><div class="sdesc">Baca pesan pemeriksaan, lalu periksa host/port SSH, izin key Server 2 di Server 1, kecocokan fingerprint, dan akun replikasi. Jangan menjalankan <strong>Sinkronisasi Data Awal</strong> sebagai langkah pemecahan masalah rutin.</div></div></li>
     </ol>
+    <div class="guide-note">Saat Server 2 offline, replikasi tertunda. Ketika online kembali dan tunnel aktif, replica dapat melanjutkan perubahan tertinggal selama binary log yang dibutuhkan masih tersedia pada Server 1. Jika masa offline lama, minta administrator memeriksa kondisi sebelum melakukan sinkronisasi ulang.</div>
   </div>
 </div>
 
@@ -997,8 +928,8 @@ mysql -u root -p db_finance < backup.sql</div>
       <div class="sdesc small">Kemungkinan: jaringan putus, password berubah, atau server utama restart. Cek detail error di tab Status. Biasanya cukup tunggu beberapa menit — MySQL slave akan reconnect sendiri.</div>
     </div>
     <div class="guide-scenario">
-      <div class="guide-scenario-title">❓ Laptop cadangan jarang dinyalakan, apa tetap aman?</div>
-      <div class="sdesc small">Tetap aman. Saat laptop menyala dan terowongan SSH aktif, MySQL slave otomatis catch-up semua data yang tertinggal. Tidak perlu action manual.</div>
+      <div class="guide-scenario-title">❓ Server cadangan sempat offline, apa yang harus dilakukan?</div>
+      <div class="sdesc small">Nyalakan kembali tunnel dari UI Server 2, lalu cek replikasi di tab Status &amp; Jalankan. Replica dapat mengejar perubahan yang tertinggal selama binary log yang diperlukan masih tersedia di Server 1. Jika replikasi tetap gagal atau Server 2 lama offline, minta administrator memeriksa sebelum melakukan sinkronisasi ulang.</div>
     </div>
     <div class="guide-scenario">
       <div class="guide-scenario-title">❓ Berapa lama proses pemulihan setelah darurat?</div>

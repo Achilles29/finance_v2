@@ -6505,6 +6505,15 @@ class Production_model extends CI_Model
         if (strtoupper((string)($header['status'] ?? 'DRAFT')) !== 'POSTED') {
             return ['ok' => false, 'message' => 'Hanya batch POSTED yang bisa di-void.'];
         }
+        if ($this->db->table_exists('inv_stock_deficit_settlement') && $this->db->from('inv_stock_deficit_settlement')
+            ->where('source_table', 'inv_component_batch')
+            ->where('source_id', $id)
+            ->count_all_results() > 0) {
+            return [
+                'ok' => false,
+                'message' => 'Void batch diblokir karena outputnya sudah menyelesaikan defisit component. Settlement perlu dibalik secara ter-audit terlebih dahulu.',
+            ];
+        }
         $period = $this->assert_component_period_open(
             (string)($header['batch_date'] ?? ''),
             'VOID batch component'

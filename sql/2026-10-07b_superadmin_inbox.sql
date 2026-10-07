@@ -1,0 +1,21 @@
+CREATE TABLE IF NOT EXISTS app_admin_inbox (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  recipient_user_id BIGINT UNSIGNED NOT NULL,
+  notification_key VARCHAR(120) NOT NULL,
+  event_code VARCHAR(40) NOT NULL,
+  source_id BIGINT UNSIGNED NULL,
+  title VARCHAR(180) NOT NULL,
+  message VARCHAR(500) NOT NULL,
+  target_url VARCHAR(255) NOT NULL,
+  priority VARCHAR(12) NOT NULL DEFAULT 'NORMAL',
+  payload_hash CHAR(64) NOT NULL,
+  status VARCHAR(12) NOT NULL DEFAULT 'OPEN',
+  read_at DATETIME NULL,
+  resolved_at DATETIME NULL,
+  created_at DATETIME NOT NULL,
+  updated_at DATETIME NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_admin_inbox_recipient_key (recipient_user_id, notification_key),
+  KEY idx_admin_inbox_unread (recipient_user_id, status, read_at, updated_at),
+  KEY idx_admin_inbox_event (event_code, status, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

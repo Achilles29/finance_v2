@@ -1476,6 +1476,7 @@ $ptTotal = array_sum(array_column($typeBreakdown, 'total_value'));
     </div>
 </div>
 
+<script src="<?php echo base_url('assets/js/inventory-deficit-resolution.js'); ?>"></script>
 <script>
 (function () {
     function parseJsonResponse(response) {
@@ -1534,6 +1535,28 @@ $ptTotal = array_sum(array_column($typeBreakdown, 'total_value'));
     }
 
     var endpoint = <?php echo json_encode(site_url('purchase/order/status-update')); ?>;
+    function sendStatus(id, status, choices) {
+        return fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Purchase-Mutation-CSRF': <?php echo json_encode($purchaseMutationCsrfToken); ?> },
+            body: JSON.stringify({ purchase_order_id: id, status: status, deficit_resolution_choices: choices || {} })
+        }).then(parseJsonResponse);
+    }
+    function sendStatusWithDeficitChoice(id, status, choices, attempt) {
+        choices = choices || {};
+        attempt = attempt || 0;
+        if (attempt > 30) return Promise.reject(new Error('Terlalu banyak profil defisit. Perbarui status dari detail PO atau pecah penerimaan.'));
+        return sendStatus(id, status, choices).then(function (res) {
+            if (!res.json || res.json.code !== 'DEFICIT_RESOLUTION_REQUIRED') return res;
+            var identityKey = String(res.json.identity_key || '');
+            if (!identityKey) throw new Error('Kunci identitas defisit tidak valid; status tidak diubah.');
+            return window.InventoryDeficitResolution.choose(res.json.deficits, 'MATERIAL').then(function (mode) {
+                if (!mode) return {status:499,json:{ok:false,message:'Perubahan status dibatalkan; stok tidak berubah.'}};
+                choices[identityKey] = mode;
+                return sendStatusWithDeficitChoice(id, status, choices, attempt + 1);
+            });
+        });
+    }
     document.querySelectorAll('.btn-po-status-update').forEach(function (btn) {
         btn.addEventListener('click', function () {
             if (!canEditPo) {
@@ -1559,12 +1582,7 @@ $ptTotal = array_sum(array_column($typeBreakdown, 'total_value'));
                 btn.disabled = true;
             }
 
-            fetch(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-Purchase-Mutation-CSRF': <?php echo json_encode($purchaseMutationCsrfToken); ?> },
-                body: JSON.stringify({ purchase_order_id: id, status: status })
-            })
-            .then(parseJsonResponse)
+            sendStatusWithDeficitChoice(id, status, {}, 0)
             .then(function (res) {
                 if (res.status >= 400 || !res.json || !res.json.ok) {
                     throw new Error((res.json && res.json.message) ? res.json.message : 'Gagal update status');

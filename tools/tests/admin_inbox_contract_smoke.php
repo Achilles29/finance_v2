@@ -1,0 +1,41 @@
+<?php
+declare(strict_types=1);
+
+$root=dirname(__DIR__,2);$fail=[];$checks=0;
+$read=static function(string $path)use($root):string{$value=file_get_contents($root.'/'.$path);return $value===false?'':$value;};
+$assert=static function(bool $ok,string $message)use(&$checks,&$fail):void{$checks++;if(!$ok)$fail[]=$message;};
+$controller=$read('application/controllers/Admin_inbox.php');
+$model=$read('application/models/Admin_inbox_model.php');
+$navbar=$read('application/views/layout/navbar.php');
+$sidebar=$read('application/views/layout/sidebar.php');
+$schema=$read('sql/2026-10-07b_superadmin_inbox.sql');
+$js=$read('assets/js/admin-inbox.js');
+$view=$read('application/views/admin_inbox/index.php');
+$routes=$read('application/config/routes.php');
+$assert(str_contains($controller,'if (!$this->is_superadmin())'),'all inbox endpoints enforce Superadmin on the server');
+$assert(str_contains($controller,'X-Admin-Inbox-Csrf')&&str_contains($controller,"!=='POST'"),'mutations require POST and a session-bound CSRF token');
+$assert(str_contains($model,"ATTENDANCE_PENDING")&&str_contains($model,"DIVISION_REQUEST_PENDING")&&str_contains($model,"STOCK_ADJUSTMENT_POSTED")&&str_contains($model,"STOCK_DEFICIT_ACTIVE"),'critical operational sources are collected');
+$assert(str_contains($model,"ON DUPLICATE KEY UPDATE")&&str_contains($model,"status='RESOLVED'"),'notification sync is idempotent and resolves inactive source events');
+$assert(str_contains($schema,'UNIQUE KEY uq_admin_inbox_recipient_key')&&str_contains($schema,'read_at DATETIME NULL'),'notifications are per-recipient and support unread state');
+$assert(str_contains($navbar,'if ($is_super)')&&str_contains($sidebar,'!empty($current_user[\'is_superadmin\'])'),'bell and menu are hidden from non-Superadmins');
+$assert(str_contains($routes,"\$route['admin-inbox']")&&str_contains($routes,"\$route['admin-inbox/read']"),'inbox routes are registered');
+$assert(str_contains($controller,'mark_selected_read')&&str_contains($model,'markManyRead')&&str_contains($routes,"\$route['admin-inbox/read-selected']"),'selected notifications can be marked read via a scoped endpoint');
+$assert(str_contains($view,'data-inbox-select-all')&&str_contains($view,'data-inbox-read-selected')&&str_contains($view,'data-inbox-read-all'),'inbox has select-all, mark-selected, and mark-all controls');
+$assert(str_contains($model,"'UNREAD'")&&str_contains($model,'read_at IS NOT NULL')&&str_contains($model,'countList')&&str_contains($model,'max(1,min(50,$limit))'),'inbox separates read states and caps server-side pages at 50');
+$assert(str_contains($controller,'$perPage=50')&&str_contains($view,'max-height:min(72vh,900px)')&&str_contains($view,'Menampilkan'),'inbox uses 50-row pages and a vertically scrollable list');
+$assert(!str_contains($js,'data-inbox-open')&&!str_contains($js,'window.location.assign(href)'),'opening a message never marks it read or intercepts navigation');
+$assert(str_contains($view,"\$filter==='UNREAD'")&&str_contains($view,"\$filter==='READ'"),'unread and read tabs are explicit and default state is unread');
+$assert(str_contains($view,'color:#fff!important')&&str_contains($view,'admin-inbox-hero h1'),'hero text has enforced high contrast');
+$assert(str_contains($read('application/views/wa/settings.php'),'Pengaturan Notifikasi WA & Telegram')&&str_contains($read('application/views/telegram/settings.php'),'Pengaturan Notifikasi WA & Telegram'),'WA and Telegram pages expose a direct notification settings entry');
+$assert(str_contains($view,"html_escape((string)\$row['target_url'])")&&!str_contains($view,"site_url((string)\$row['target_url'])"),'stored absolute links are not prefixed a second time');
+$assert(str_contains($model,"'attendance/pending-requests?request_id='")&&str_contains($read('application/controllers/Attendance.php'),"'request_id' => max(0")&&str_contains($read('application/models/Attendance_model.php'),"where('pr.id'"),'attendance inbox links filter to the exact pending request');
+$assert(str_contains($model,"'procurement/division-po-sr/detail/'.\$id")&&str_contains($model,"'?tab=rincian&month='"),'purchase/SR and adjustment alerts open their detail view');
+$assert(str_contains($model,"'inventory/stock/deficits/detail/'.(int)\$row['id']")&&str_contains($model,"'STOCK_DEFICIT:'.hash('sha256'"),'stock deficit alerts are profile-specific and link to their detail');
+$center=$read('application/views/notifications/center.php');
+$assert(str_contains($center,'type="checkbox"')&&!str_contains($center,'<select class="form-select form-select-sm" multiple'),'notification targets use checkboxes instead of a multi-select');
+$assert(str_contains($sidebar,"'grp.integration'")&&str_contains($sidebar,'Pusat Notifikasi')&&str_contains($sidebar,'$is_superadmin'),'notification center is nested under the integration group');
+$assert(str_contains($read('assets/css/theme-custom.css'),'overscroll-behavior-y: contain')&&str_contains($read('assets/css/theme-custom.css'),'#layout-menu > .menu-inner'),'sidebar has a bounded independent scroll area');
+$assert(str_contains($js,'candidate.origin===window.location.origin')&&str_contains($js,'data-inbox-read-selected'),'dashboard dropdown constrains links and supports bulk read');
+$assert(!str_contains($js,'innerHTML'),'notification labels render as text, not HTML');
+if($fail){fwrite(STDERR,'FAIL: '.implode('; ',$fail).PHP_EOL);exit(1);}
+echo 'PASS: '.$checks.' admin inbox contracts'.PHP_EOL;

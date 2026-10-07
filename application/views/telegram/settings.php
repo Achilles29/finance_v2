@@ -80,9 +80,10 @@ $statusBadge = static function (bool $ready, string $readyText = 'Siap', string 
       <h4 class="fw-bold mb-1"><i class="ri-telegram-line me-1"></i>Asisten Setup Telegram</h4>
       <p class="text-muted small mb-0">Ikuti urutan di halaman ini untuk menghubungkan bot tanpa memakai API atau perintah teknis.</p>
     </div>
-    <?php if (!empty($can_guide)): ?>
-      <a class="btn btn-outline-primary" href="<?= html_escape(site_url('telegram/guide')) ?>"><i class="ri-question-line me-1"></i>Buka panduan</a>
-    <?php endif; ?>
+    <div class="d-flex flex-wrap gap-2">
+      <a class="btn btn-danger btn-sm" href="<?= html_escape(site_url('notification-center')) ?>"><i class="ri-notification-4-line me-1"></i>Pengaturan Notifikasi WA & Telegram</a>
+      <?php if (!empty($can_guide)): ?><a class="btn btn-outline-primary" href="<?= html_escape(site_url('telegram/guide')) ?>"><i class="ri-question-line me-1"></i>Buka panduan</a><?php endif; ?>
+    </div>
   </div>
 
   <?php if ($flash = $this->session->flashdata('success')): ?>

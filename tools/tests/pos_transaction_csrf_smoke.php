@@ -562,8 +562,8 @@ pos_transaction_csrf_check(
     'token generation uses 32 random bytes and hex encoding'
 );
 pos_transaction_csrf_check(
-    preg_match_all('/\$this->pos_transaction_csrf\(\)/', $controllerSource, $matches) === 8,
-    'token is generated only for the eight relevant transaction views'
+    preg_match_all('/\$this->pos_transaction_csrf\(\)/', $controllerSource, $matches) === 9,
+    'transaction CSRF tokens are generated only for the protected POS views and daily-sales notification action'
 );
 pos_transaction_csrf_check(
     substr_count($controllerSource, "'pos_transaction_csrf_token' => \$posTransactionCsrfToken") === 8,
@@ -904,12 +904,11 @@ pos_transaction_csrf_check(
 
 $viewRenderMarkers = [
     'cashier' => [
-        'wrapperCalls' => 11,
+        'wrapperCalls' => 10,
         'targetCalls' => [
             "postPosTransactionJson('<?php echo site_url('pos/orders/payment/save'); ?>', payload)",
             "postPosTransactionJson('<?php echo site_url('pos/orders/draft/save'); ?>', payload)",
             "postPosTransactionJson('<?php echo site_url('pos/orders/draft/save-confirm'); ?>', buildOrderPayload())",
-            "postPosTransactionJson('<?php echo site_url('pos/orders/reprint-step-up/verify'); ?>', {",
             'postPosTransactionJson(`<?php echo site_url(\'pos/orders/reprint-print-targets\'); ?>/${Number(order.id || 0)}`, {',
             'postPosTransactionJson(saveUrl, payload)',
             "postPosTransactionJson('<?php echo site_url('pos/cashier/open'); ?>', payload)",

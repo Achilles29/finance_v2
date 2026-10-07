@@ -19,7 +19,7 @@ class Procurement_stock_review
     public function ready(): bool
     {
         if (!$this->db->table_exists('pur_division_stock_review')) return false;
-        foreach (['request_id','reviewed_by','reviewed_at','source_ip','confirmed_with','reason','snapshot_hash','snapshot_json'] as $field) {
+        foreach (['request_id','request_line_id','reviewed_by','reviewed_at','source_ip','confirmed_employee_id','confirmed_with','reason','snapshot_hash','snapshot_json'] as $field) {
             if (!$this->db->field_exists($field, 'pur_division_stock_review')) return false;
         }
         return true;
@@ -175,7 +175,7 @@ class Procurement_stock_review
     public function validate(array $snapshot, array $confirmation, int $now): array
     {
         if (!$snapshot['rows']) return []; // Operational/non-material request behavior is unchanged.
-        if (!$this->ready()) throw new InvalidArgumentException('Pencatatan konfirmasi stok belum aktif. Admin perlu memasang SQL 2026-09-16a sebelum verifikasi bahan baku.');
+        if (!$this->ready()) throw new InvalidArgumentException('Pencatatan konfirmasi stok belum aktif. Admin perlu memasang SQL 2026-09-16a, 2026-09-23c, dan 2026-10-07a sebelum verifikasi bahan baku.');
         $token = $confirmation['token'] ?? '';
         if (!is_string($token) || !preg_match('/\A([0-9]{10})\.([a-f0-9]{64})\z/D',$token,$matches) || strlen($this->secret)<32
             || (int)$matches[1]>$now || $now-(int)$matches[1]>900
@@ -184,14 +184,32 @@ class Procurement_stock_review
         }
         $needs = false;
         foreach ($snapshot['rows'] as $row) $needs = $needs || $row['needs_confirmation'];
-        $contact = $confirmation['confirmed_with'] ?? ''; $reason = $confirmation['reason'] ?? '';
-        if (!is_string($contact) || !is_string($reason) || !mb_check_encoding($contact.$reason,'UTF-8')
-            || mb_strlen($contact)>150 || mb_strlen($reason)>1000) throw new InvalidArgumentException('Nama pihak konfirmasi/alasan tidak valid atau terlalu panjang.');
-        $contact = trim($contact); $reason = trim($reason);
-        if ($needs && (!in_array($confirmation['confirmed'] ?? false,[true,1,'1'],true) || mb_strlen($contact)<3 || mb_strlen($reason)<10)) {
-            throw new InvalidArgumentException('Konfirmasi dulu ke divisi: isi nama pihak yang dikonfirmasi, alasan kebutuhan, dan centang pernyataan konfirmasi.');
+        $employeeId = filter_var($confirmation['confirmed_employee_id'] ?? null,FILTER_VALIDATE_INT);
+        $reason = $confirmation['reason'] ?? '';
+        if (!is_string($reason) || !mb_check_encoding($reason,'UTF-8') || mb_strlen($reason)>1000) {
+            throw new InvalidArgumentException('Alasan konfirmasi tidak valid atau terlalu panjang.');
         }
-        return ['confirmed_with'=>$contact,'reason'=>$reason,'snapshot_json'=>json_encode($snapshot,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),
+        $reason = trim($reason);
+        $contact = '';
+        if ($employeeId !== false && $employeeId !== null && (int)$employeeId > 0) {
+            $employee = $this->db->query(
+                'SELECT e.employee_name FROM org_employee e
+                 JOIN org_division od ON od.id=e.division_id
+                 JOIN mst_operational_division md ON md.id=?
+                 WHERE e.id=? AND e.is_active=1 AND e.employment_status<>"RESIGNED"
+                   AND (od.division_code=md.code OR LOWER(TRIM(od.division_name))=LOWER(TRIM(md.name))) LIMIT 1',
+                [(int)($snapshot['context']['division_id'] ?? 0),(int)$employeeId]
+            )->row_array();
+            if (!$employee) throw new InvalidArgumentException('Pilih pegawai aktif dari divisi pengaju.');
+            $contact = trim((string)$employee['employee_name']);
+        } elseif ($needs) {
+            throw new InvalidArgumentException('Pilih nama pegawai divisi dari hasil pencarian sebelum mengonfirmasi.');
+        }
+        if ($needs && (!in_array($confirmation['confirmed'] ?? false,[true,1,'1'],true) || $reason === '' || mb_strlen($reason)<10)) {
+            throw new InvalidArgumentException('Konfirmasi dulu ke divisi: pilih pegawai, isi alasan minimal 10 karakter, lalu centang pernyataan konfirmasi.');
+        }
+        return ['confirmed_employee_id'=>$employeeId !== false && $employeeId !== null && (int)$employeeId>0 ? (int)$employeeId : null,
+            'confirmed_with'=>$contact,'reason'=>$reason,'snapshot_json'=>json_encode($snapshot,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR),
             'snapshot_hash'=>hash('sha256',json_encode($snapshot,JSON_THROW_ON_ERROR))];
     }
 }

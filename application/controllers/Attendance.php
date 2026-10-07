@@ -589,6 +589,7 @@ class Attendance extends MY_Controller
         $this->require_permission('attendance.pending.index', 'view');
 
         $filters = [
+            'request_id' => max(0, (int)$this->input->get('request_id', true)),
             'q' => trim((string)$this->input->get('q', true)),
             'division_id' => (int)$this->input->get('division_id', true),
             'status' => strtoupper(trim((string)$this->input->get('status', true))),
@@ -599,11 +600,18 @@ class Attendance extends MY_Controller
         if ($filters['status'] === '') {
             $filters['status'] = 'PENDING';
         }
-        if ($filters['date_start'] === '') {
-            $filters['date_start'] = date('Y-m-01');
+        if ($filters['request_id'] > 0) {
+            $filters['status'] = '';
+            $filters['date_start'] = '';
+            $filters['date_end'] = '';
         }
-        if ($filters['date_end'] === '') {
-            $filters['date_end'] = date('Y-m-t');
+        if ($filters['request_id'] <= 0) {
+            if ($filters['date_start'] === '') {
+                $filters['date_start'] = date('Y-m-01');
+            }
+            if ($filters['date_end'] === '') {
+                $filters['date_end'] = date('Y-m-t');
+            }
         }
 
         $perPage = $this->per_page();

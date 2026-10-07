@@ -4049,6 +4049,10 @@ class Attendance_model extends CI_Model
             ->join('org_division d', 'd.id = e.division_id', 'left')
             ->join('org_position p', 'p.id = e.position_id', 'left');
 
+        if (!empty($f['request_id'])) {
+            $this->db->where('pr.id', (int)$f['request_id']);
+        }
+
         if (!empty($f['date_start'])) {
             $this->db->where('pr.request_date >=', $f['date_start']);
         }

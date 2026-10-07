@@ -108,6 +108,7 @@ $topDivisionShare = $summaryValue > 0 ? round(($topDivisionValue / $summaryValue
 $summaryTurnoverBase = $summaryOpeningQty + max($summaryInQty, 0);
 $summaryUsageRate = $summaryTurnoverBase > 0 ? round((max($summaryOutQty, 0) / $summaryTurnoverBase) * 100, 1) : 0.0;
 ?>
+<script src="<?php echo base_url('assets/js/inventory-deficit-resolution.js'); ?>"></script>
 
 <style>
   .component-daily-matrix-shell {
@@ -2238,6 +2239,7 @@ $buildLotUrl = static function (array $row, string $status = 'ALL') use ($locati
   const batchStepUpPassword = document.getElementById('component_daily_batch_step_up_password');
   const btnBatchStepUpPost = document.getElementById('btn-component-daily-batch-step-up-post');
   let pendingBatchPostId = 0;
+  let pendingDeficitResolutionChoices = {};
   let batchStepUpSubmitting = false;
   const alertHost = document.getElementById('componentDailyBatchAlert');
   const state = { componentId: 0, divisionId: 0, locationType: '', uomId: 0, uomCode: '', componentName: '' };
@@ -2297,7 +2299,11 @@ $buildLotUrl = static function (array $row, string $status = 'ALL') use ($locati
         throw new Error('Server tidak mengirim hasil yang dapat dibaca. Data mungkin sudah tersimpan; muat ulang halaman untuk memastikan, lalu coba kembali.');
       }
       if (!response.ok || !json.ok) {
-        throw new Error(json.message || 'Permintaan gagal diproses.');
+        const error = new Error(json.message || 'Permintaan gagal diproses.');
+        error.code = json.code || '';
+        error.deficits = Array.isArray(json.deficits) ? json.deficits : [];
+        error.identityKey = String(json.identity_key || '');
+        throw error;
       }
       return json;
     });
@@ -2529,7 +2535,11 @@ $buildLotUrl = static function (array $row, string $status = 'ALL') use ($locati
       btnBatchStepUpPost.textContent = 'Memverifikasi...';
       const stepUp = await postJson(componentBatchStepUpUrl, {batch_id: batchId, password});
       if (!/^[0-9a-f]{64}$/.test(String(stepUp.step_up_proof || ''))) throw new Error('Bukti verifikasi ulang tidak valid. Coba lagi.');
-      await postJson(postBaseUrl + '/' + encodeURIComponent(String(batchId)), {step_up_proof: String(stepUp.step_up_proof)});
+      await postJson(postBaseUrl + '/' + encodeURIComponent(String(batchId)), {
+        step_up_proof: String(stepUp.step_up_proof),
+        deficit_resolution_choices: pendingDeficitResolutionChoices
+      });
+      pendingDeficitResolutionChoices = {};
       renderAlert('success', 'Batch berhasil diposting. Memuat ulang data...');
       window.setTimeout(() => window.location.reload(), 500);
     } catch (error) {
@@ -2539,7 +2549,21 @@ $buildLotUrl = static function (array $row, string $status = 'ALL') use ($locati
         btnBatchStepUpPost.disabled = false;
         btnBatchStepUpPost.textContent = 'Verifikasi & Post';
       }
-      renderAlert('danger', error.message || 'Gagal post batch. Draft tetap tersimpan.');
+      if (error.code === 'DEFICIT_RESOLUTION_REQUIRED') {
+        const mode = await window.InventoryDeficitResolution.choose(error.deficits, 'COMPONENT');
+        if (!mode) {
+          pendingDeficitResolutionChoices = {};
+          renderAlert('info', 'Posting dibatalkan; stok dan defisit tidak berubah.');
+        } else if (!error.identityKey) {
+          pendingDeficitResolutionChoices = {};
+          renderAlert('danger', 'Kunci identitas defisit tidak valid. Batch belum diposting.');
+        } else {
+          pendingDeficitResolutionChoices[error.identityKey] = mode;
+          renderAlert('warning', 'Pilihan tersimpan. Masukkan ulang password untuk mengesahkan posting.');
+        }
+      } else {
+        renderAlert('danger', error.message || 'Gagal post batch. Draft tetap tersimpan.');
+      }
     }
   });
 

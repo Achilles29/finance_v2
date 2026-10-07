@@ -28,7 +28,7 @@ $pageTitle = $pageTitle !== '' ? $pageTitle : $businessName;
 <!-- ApexCharts -->
 <link rel="stylesheet" href="<?= base_url('assets/vendor/libs/apex-charts/apex-charts.css') ?>">
 <!-- Finance Theme (merah + cream) -->
-<link rel="stylesheet" href="<?= base_url('assets/css/theme-custom.css?v=20260925-navbar-clearance') ?>">
+<link rel="stylesheet" href="<?= base_url('assets/css/theme-custom.css?v=20261007-sidebar-scroll-boundary') ?>">
 <link rel="stylesheet" href="<?= base_url('assets/css/app.css?v=20260520a') ?>">
 
 <!-- Materio Helpers (sebelum body) -->

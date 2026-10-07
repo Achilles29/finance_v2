@@ -21,6 +21,15 @@ $route['loyalty/gowes-participants/import'] = 'gowes_participants/import';
 $route['dashboard'] = 'dashboard/index';
 $route['dashboard/production-suggestions'] = 'dashboard/production_suggestions';
 
+// Superadmin-only operational inbox.
+$route['admin-inbox'] = 'admin_inbox/index';
+$route['admin-inbox/poll'] = 'admin_inbox/poll';
+$route['admin-inbox/read'] = 'admin_inbox/mark_read';
+$route['admin-inbox/read-all'] = 'admin_inbox/mark_all_read';
+$route['admin-inbox/read-selected'] = 'admin_inbox/mark_selected_read';
+$route['notification-center'] = 'notification_center/index';
+$route['notification-center/save'] = 'notification_center/save';
+
 // Settings
 $route['settings']                  = 'settings/index';
 $route['settings/change-password']  = 'settings/change_password';
@@ -176,6 +185,8 @@ $route['procurement/division-po-sr/create'] = 'procurement/division_po_sr_create
 $route['procurement/division-po-sr/edit/(:num)'] = 'procurement/division_po_sr_edit/$1';
 $route['procurement/division-po-sr/profile-search'] = 'procurement/division_po_sr_profile_search';
 $route['procurement/division-po-sr/stock-preview'] = 'procurement/division_stock_preview';
+$route['procurement/division-po-sr/employee-search'] = 'procurement/division_po_sr_employee_search';
+$route['procurement/division-po-sr/stock-review-report'] = 'procurement/division_stock_review_report';
 $route['procurement/division-po-sr/store'] = 'procurement/division_po_sr_store';
 $route['procurement/division-po-sr/detail/(:num)'] = 'procurement/division_po_sr_detail/$1';
 $route['procurement/division-po-sr/notify/(:num)'] = 'procurement/division_po_sr_notify/$1';
@@ -611,6 +622,7 @@ $route['pos/online-food/orders/detail/(:num)'] = 'pos/online_food_order_detail/$
 $route['pos/online-food/orders/verify/(:num)'] = 'pos/online_food_order_verify/$1';
 $route['pos/online-food/orders/reject/(:num)'] = 'pos/online_food_order_reject/$1';
 $route['pos/online-food/settings'] = 'pos/online_food_settings';
+$route['pos/online-food/pricing'] = 'pos/online_food_pricing';
 $route['pos/online-food/locations'] = 'pos/online_food_locations';
 $route['pos/online-food/locations/data'] = 'pos/online_food_locations_data';
 $route['pos/online-food/locations/member-search'] = 'pos/online_food_location_member_search';
@@ -832,7 +844,6 @@ $route['pos/orders/payment/save'] = 'pos/order_payment_save';
 $route['pos/orders/payment/print-targets/(:num)'] = 'pos/order_payment_print_targets/$1';
 $route['pos/orders/receipt-print-targets/(:num)'] = 'pos/order_receipt_print_targets/$1';
 $route['pos/orders/confirm-print-targets/(:num)'] = 'pos/order_confirm_print_targets/$1';
-$route['pos/orders/reprint-step-up/verify'] = 'pos/order_reprint_step_up_verify';
 $route['pos/orders/reprint-print-targets/(:num)'] = 'pos/order_reprint_print_targets/$1';
 $route['pos/orders/void-print-targets/(:num)'] = 'pos/order_void_print_targets/$1';
 $route['pos/orders/refund-print-targets/(:num)'] = 'pos/order_refund_print_targets/$1';

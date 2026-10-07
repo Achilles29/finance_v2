@@ -66,7 +66,7 @@ foreach (['WA','TELEGRAM'] as $channel) {
         $html = $render('settings', $base + ['notification_can_edit'=>$edit]);
         $x = $xpath($html);
         $check($x->query('//input[@type="checkbox" and starts-with(@id,"notify-")]')->length === $eventCount, $channel . ' event switches including WA-only Daily Sales');
-        $check($x->query('//select[@multiple]')->length === ($channel === 'WA' ? 0 : 3), $channel . ' WA checklist / Telegram select');
+        $check($x->query('//select[@multiple]')->length === ($channel === 'WA' ? 0 : $eventCount), $channel . ' WA checklist / Telegram select');
         if ($channel === 'WA') {
             $check($x->query('//input[@type="checkbox" and starts-with(@id,"target-")]')->length === $eventCount * 3, 'all three groups shown separately per module');
             $check($x->query('//input[@type="checkbox" and @disabled]')->length === $eventCount, 'invalid JID visible but cannot be selected');
@@ -83,7 +83,7 @@ foreach (['WA','TELEGRAM'] as $channel) {
 $context->Module_notification_model->selected = true;
 foreach ([true,false] as $edit) {
     $html = $page->render($edit); $x = $xpath($html);
-    $check($x->query('//input[@checked and starts-with(@id,"target-")]')->length === 8, 'multiple saved selections restored per module');
+    $check($x->query('//input[@checked and starts-with(@id,"target-")]')->length === count(Module_notification::events('WA')) * 2, 'multiple saved selections restored per module');
     $check($x->query('//*[@role="tab"]')->length === 4 && $x->query('//*[@role="tabpanel"]')->length === 4, 'four accessible sections');
     $check($x->query('//*[@id="wa-notifications"]//*[@id="module-notifications"]')->length === 1, 'notification panel belongs to its tab');
     $check($x->query('//*[@id="wa-connection"]//*[@id="qr-panel"]')->length === 1, 'QR panel belongs to connection tab');
@@ -97,7 +97,7 @@ foreach ([true,false] as $edit) {
 $context->Module_notification_model->selected = false;
 $context->Module_notification_model->schema = false;
 $html = $render('settings', $base + ['notification_can_edit'=>true]);
-$check(strpos($html,'2026-09-23a_module_notifications.sql') !== false && $xpath($html)->query('//form')->length === 0, 'missing migration explains recovery and offers no broken form');
+$check(strpos($html,'2026-09-23a_module_notifications.sql') !== false && strpos($html,'2026-10-07d') !== false && $xpath($html)->query('//form')->length === 0, 'missing migration explains recovery and offers no broken form');
 foreach ([[], ['WA'], ['TELEGRAM'], ['WA','TELEGRAM']] as $channels) {
     $vars = ['notification_channels'=>$channels,'notification_csrf'=>'fixture-value','notification_status'=>'SUBMITTED','notification_request_id'=>12];
     $html = $render('division_buttons', $vars);

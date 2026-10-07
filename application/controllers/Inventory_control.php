@@ -25,6 +25,7 @@ class Inventory_control extends MY_Controller
     {
         $this->require_permission(self::PAGE_DEFICIT, 'view');
         $reconPermissions = $this->deficit_recon_permissions();
+        $componentReconCsrf = $this->component_daily_recon_csrf_token();
         $filters = $this->deficit_filters();
         $perPage = $this->per_page((int)($this->input->get('per_page', true) ?: 50));
         $page = max(1, (int)($this->input->get('page', true) ?: 1));
@@ -44,6 +45,7 @@ class Inventory_control extends MY_Controller
             'can_material_recon' => $reconPermissions['material'],
             'can_warehouse_recon' => $reconPermissions['warehouse'],
             'can_component_recon' => $reconPermissions['component'],
+            'component_daily_recon_csrf_token' => $componentReconCsrf,
             'pg' => [
                 'page' => $page,
                 'per_page' => $perPage,
@@ -71,12 +73,14 @@ class Inventory_control extends MY_Controller
             ? ($hasDivision && $reconPermissions['component'])
             : ($hasDivision ? $reconPermissions['material'] : ($isWarehouseMaterial && $reconPermissions['warehouse']));
         $mutationCsrf = $this->inventory_control_mutation_csrf();
+        $componentReconCsrf = $this->component_daily_recon_csrf_token();
 
         $this->render('inventory/stock_deficit_detail', [
             'page_title' => 'Rincian Defisit Stok',
             'active_menu' => 'inventory.stock.deficit',
             'detail' => $detail,
             'can_inline_recon' => $canInlineRecon,
+            'component_daily_recon_csrf_token' => $componentReconCsrf,
             'can_write_off' => $this->is_superadmin(),
             'write_off_schema_ready' => $this->Inventory_control_model->deficit_write_off_schema_ready(),
             'inventory_control_mutation_csrf_name' => $mutationCsrf['name'],
@@ -553,6 +557,17 @@ class Inventory_control extends MY_Controller
             'name' => $name,
             'value' => $token,
         ];
+    }
+
+    private function component_daily_recon_csrf_token(): string
+    {
+        $key = 'production_component_daily_recon_csrf';
+        $token = (string)$this->session->userdata($key);
+        if (preg_match('/\A[0-9a-f]{64}\z/D', $token) !== 1) {
+            $token = bin2hex(random_bytes(32));
+            $this->session->set_userdata($key, $token);
+        }
+        return $token;
     }
 
     private function require_inventory_control_mutation_csrf(): bool

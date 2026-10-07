@@ -25,6 +25,65 @@ class InventoryDeficitService
             && $this->ci->db->table_exists('inv_stock_deficit_settlement');
     }
 
+    public function previewInboundDeficits(array $identity): array
+    {
+        if (!$this->isReady() || !$this->ci->db->field_exists('resolution_mode', 'inv_stock_deficit_settlement')) {
+            return ['ok' => false, 'message' => 'Migration pilihan penyelesaian defisit belum dijalankan.'];
+        }
+        if (!$this->ci->db->trans_active()) {
+            return ['ok' => false, 'message' => 'Pemeriksaan pilihan defisit harus berjalan dalam transaksi inbound.'];
+        }
+        $data = $this->normalizePayload(array_merge($identity, [
+            'source_table' => $identity['source_table'] ?? 'inventory_inbound_preview',
+        ]));
+        if (!($data['ok'] ?? false)) {
+            return $data;
+        }
+        $rows = $this->ci->db->query(
+            'SELECT id, deficit_date, requested_qty, issued_qty, settled_qty, qty_remaining, estimated_unit_cost
+             FROM inv_stock_deficit FORCE INDEX (idx_inv_stock_deficit_identity)
+             WHERE stock_domain = ? AND location_scope = ? AND division_id <=> ?
+               AND destination_type <=> ? AND item_id <=> ? AND material_id <=> ?
+               AND component_id <=> ? AND buy_uom_id <=> ? AND content_uom_id <=> ?
+               AND profile_key <=> ? AND deficit_date <= ? AND status = "OPEN"
+               AND qty_remaining > 0.0001
+             ORDER BY deficit_date ASC, id ASC
+             FOR UPDATE',
+            [
+                $data['stock_domain'], $data['location_scope'], $data['division_id'],
+                $data['destination_type'], $data['item_id'], $data['material_id'],
+                $data['component_id'], $data['buy_uom_id'], $data['content_uom_id'],
+                $data['profile_key'], $data['deficit_date'],
+            ]
+        );
+        if ($rows === false) {
+            return ['ok' => false, 'message' => 'Gagal memeriksa defisit inbound.'];
+        }
+        $deficits = $rows->result_array();
+        $label = trim((string)($identity['label'] ?? ''));
+        foreach ($deficits as &$deficit) {
+            $deficit['label'] = $label;
+        }
+        unset($deficit);
+        return ['ok' => true, 'deficits' => $deficits, 'identity_key' => $this->inboundIdentityKey($data)];
+    }
+
+    public function inboundIdentityKey(array $identity): string
+    {
+        $data = $this->normalizePayload(array_merge($identity, [
+            'source_table' => $identity['source_table'] ?? 'inventory_inbound_preview',
+        ]));
+        if (!($data['ok'] ?? false)) {
+            return '';
+        }
+        return hash('sha256', implode('|', [
+            $data['stock_domain'], $data['location_scope'], $data['division_id'] ?? 0,
+            $data['destination_type'] ?? '', $data['item_id'] ?? 0, $data['material_id'] ?? 0,
+            $data['component_id'] ?? 0, $data['buy_uom_id'] ?? 0, $data['content_uom_id'] ?? 0,
+            $data['profile_key'] ?? '',
+        ]));
+    }
+
     public function record(array $payload): array
     {
         if (!$this->isReady()) {
@@ -128,6 +187,13 @@ class InventoryDeficitService
         if (!($data['ok'] ?? false)) {
             return $data;
         }
+        $resolutionMode = strtoupper(trim((string)($payload['resolution_mode'] ?? 'CLOSE_ONLY')));
+        if (!in_array($resolutionMode, ['CONSUME_INBOUND', 'CLOSE_ONLY'], true)) {
+            return ['ok' => false, 'message' => 'Pilihan penyelesaian defisit tidak valid.'];
+        }
+        if (!$this->ci->db->field_exists('resolution_mode', 'inv_stock_deficit_settlement')) {
+            return ['ok' => false, 'message' => 'Migration pilihan penyelesaian defisit belum dijalankan.'];
+        }
 
         $available = round((float)$data['requested_qty'], 4);
         if ($available <= 0.0001) {
@@ -151,6 +217,7 @@ class InventoryDeficitService
                AND buy_uom_id <=> ?
                AND content_uom_id <=> ?
                AND profile_key <=> ?
+               AND deficit_date <= ?
                AND status = "OPEN"
                AND qty_remaining > 0.0001
              ORDER BY deficit_date ASC, id ASC
@@ -166,6 +233,7 @@ class InventoryDeficitService
                 $data['buy_uom_id'],
                 $data['content_uom_id'],
                 $data['profile_key'],
+                $data['deficit_date'],
             ]
         );
         $rows = $query->result_array();
@@ -203,6 +271,7 @@ class InventoryDeficitService
                 'source_table' => $data['source_table'],
                 'source_id' => $data['source_id'],
                 'source_line_id' => $data['source_line_id'],
+                'resolution_mode' => $resolutionMode,
                 'notes' => $data['notes'],
                 'created_by' => $data['created_by'],
             ]);
@@ -237,6 +306,7 @@ class InventoryDeficitService
                 'id' => $settlementId,
                 'deficit_id' => (int)$row['id'],
                 'qty_settled' => $take,
+                'resolution_mode' => $resolutionMode,
                 'remaining_after' => max(0, $after),
                 'cogs_adjustment' => $cogsAdjustment,
             ];
@@ -250,6 +320,7 @@ class InventoryDeficitService
 
         return [
             'ok' => true,
+            'resolution_mode' => $resolutionMode,
             'settled_qty' => $settled,
             'remaining_qty' => max(0, $available),
             'settlements' => $settlements,

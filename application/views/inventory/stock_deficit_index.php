@@ -196,6 +196,8 @@ $pageLink = static function (int $page) use ($baseUrl, $query): string {
 <script>
 (function () {
     function initDeficitRecon() {
+        const componentReconCsrf = <?php echo json_encode((string)($component_daily_recon_csrf_token ?? ''), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
+        const componentReconStepUpUrl = <?php echo json_encode(site_url('production/component-daily-recon/step-up/verify'), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
         const modalNode = document.getElementById('deficitInlineReconModal');
         const saveButton = document.getElementById('btnDeficitReconSave');
         if (!modalNode || !saveButton) return;
@@ -372,9 +374,22 @@ $pageLink = static function (int $page) use ($baseUrl, $query): string {
             if (activeRecon.isComponent) payload.physical_qty = physicalQty;
             else payload.physical_qty_content = physicalQty;
             try {
+                const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+                if (activeRecon.isComponent) {
+                    headers['X-Production-Component-Daily-Recon-Csrf'] = componentReconCsrf;
+                    const password = window.prompt('Masukkan password Anda untuk memverifikasi recon component.');
+                    if (password === null) throw new Error('Verifikasi dibatalkan.');
+                    if (!password.trim()) throw new Error('Password wajib diisi untuk recon component.');
+                    const verifyResponse = await fetch(componentReconStepUpUrl, { method: 'POST', credentials: 'same-origin', headers: headers, body: JSON.stringify({ component_id: activeRecon.payload.component_id, password: password }) });
+                    const verifyRaw = await verifyResponse.text();
+                    let verifyData;
+                    try { verifyData = JSON.parse(verifyRaw); } catch (error) { throw new Error(plainMessage(verifyRaw) || 'Verifikasi ulang gagal.'); }
+                    if (!verifyResponse.ok || !verifyData.ok || !/^[0-9a-f]{64}$/.test(String(verifyData.step_up_proof || ''))) throw new Error(verifyData.message || 'Verifikasi ulang gagal.');
+                    payload.step_up_proof = String(verifyData.step_up_proof);
+                }
                 const response = await fetch(activeRecon.url, {
                     method: 'POST', credentials: 'same-origin',
-                    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                    headers: headers,
                     body: JSON.stringify(payload)
                 });
                 const raw = await response.text();

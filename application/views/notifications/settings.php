@@ -12,14 +12,14 @@ foreach ($notification_rules as $notification_rule) {
 }
 ?>
 <section class="card shadow-sm mb-4" id="module-notifications">
-  <div class="card-header"><h5 class="mb-1"><i class="ri ri-notification-3-line me-1"></i>Notifikasi dari modul Finance</h5>
-    <p class="text-muted small mb-0">Pilih kejadian dan penerimanya. Semua integrasi awalnya nonaktif. Pengaturan ini tidak mengganti jadwal laporan yang sudah ada.</p>
+  <div class="card-header d-flex flex-wrap justify-content-between align-items-start gap-2"><div><h5 class="mb-1"><i class="ri ri-notification-3-line me-1"></i>Notifikasi dari modul Finance</h5>
+    <p class="text-muted small mb-0">Pilih tujuan kanal. Pengaturan event, aktif/nonaktif, dan ritme terpusat di Pusat Pengaturan Notifikasi.</p></div><a class="btn btn-sm btn-outline-danger" href="<?= site_url('notification-center') ?>"><i class="ri ri-settings-4-line me-1"></i>Buka Pusat Pengaturan</a>
   </div>
   <div class="card-body">
     <?php if (!$notification_ready): ?>
-      <div class="alert alert-warning mb-0">Integrasi belum terpasang. Administrator perlu menjalankan migrasi <code>2026-09-23a_module_notifications.sql</code>. Transaksi dan pengaturan bot lama tetap dapat digunakan.</div>
+      <div class="alert alert-warning mb-0">Skema notifikasi belum lengkap. Administrator perlu memastikan migrasi dasar <code>2026-09-23a_module_notifications.sql</code>, scan-state <code>2026-10-07c</code>, dan delivery policy <code>2026-10-07d</code> terpasang. Transaksi dan pengaturan bot lama tetap dapat digunakan.</div>
     <?php else: ?>
-      <div class="alert alert-info small">Order masuk dikirim otomatis oleh jadwal bot (biasanya setiap menit), tanpa perlu membuka halaman kasir. Order lama sebelum integrasi diaktifkan tidak dikirim. Pengajuan divisi dikirim melalui tombol setelah disimpan, bukan otomatis.</div>
+      <div class="alert alert-info small">Worker bot memeriksa antrean biasanya setiap menit. Ritme, status aktif, dan tujuan per laporan kini terpusat di <a href="<?= site_url('notification-center') ?>" class="alert-link">Pusat Pengaturan Notifikasi</a>. Pemeriksaan inventory mengikuti interval yang dipilih (minimal 15 menit untuk Inventory Health).</div>
       <p class="small <?= $notification_last_worker === '' || strtotime($notification_last_worker) < time() - 300 ? 'text-warning' : 'text-success' ?>">
         Jadwal bot: <?= $notification_last_worker !== '' ? 'terakhir berjalan ' . html_escape($notification_last_worker) : 'belum terdeteksi sejak integrasi disiapkan. Setelah menyimpan, pastikan admin memeriksa jadwal bot.' ?>
       </p>
@@ -39,6 +39,7 @@ foreach ($notification_rules as $notification_rule) {
               <label class="form-check-label fw-semibold" for="notify-<?= html_escape($event) ?>"><?= html_escape($rule['title']) ?></label>
             </div>
             <?php if ($event === 'DAILY_SALES'): ?><p class="small text-muted">Kirim manual lewat tombol <strong>Kirim WA</strong> di laporan Daily Sales. PDF mengikuti tanggal dan outlet yang ditampilkan, bukan jadwal otomatis.</p><?php endif; ?>
+            <?php if (in_array($event, ['ATTENDANCE_MISSING_CHECKIN','ATTENDANCE_MISSING_CHECKOUT','ATTENDANCE_PENDING_REQUEST','INVENTORY_MISMATCH','STOCK_DEFICIT_ACTIVE','STOCKOUT_ACTIVE','STAGNANT_STOCK','NEAR_EXPIRY','STOCK_ADJUSTMENT_POSTED'], true)): ?><p class="small text-muted"><?= html_escape(Module_notification::event_help($event)) ?></p><?php endif; ?>
             <?php if ($notification_channel === 'WA'): ?>
             <div class="form-label small" id="targets-label-<?= html_escape($event) ?>">Grup penerima — centang satu atau lebih</div>
             <div class="border rounded p-2" role="group" aria-labelledby="targets-label-<?= html_escape($event) ?>" style="max-height:240px;overflow-y:auto;">

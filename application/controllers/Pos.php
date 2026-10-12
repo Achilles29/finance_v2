@@ -1417,7 +1417,7 @@ public function self_order_tables_print()
                 $legacyRate = is_array($legacy[$key] ?? null) ? $legacy[$key] : [];
                 $savedRate = is_array($saved[$mode][$key] ?? null) ? $saved[$mode][$key] : $legacyRate;
                 $platformSettings[$mode][$key] = array_merge(
-                    ['label' => $label, 'fee' => 10] + $modeDefault,
+                    ['label' => $label, 'fee' => $key === 'shopee' ? 25 : 10] + $modeDefault,
                     $savedRate
                 );
             }
@@ -1436,13 +1436,15 @@ public function self_order_tables_print()
                 $row = is_array($input[$mode][$key] ?? null) ? $input[$mode][$key] : [];
                 $feeRaw = trim((string)($row['fee'] ?? ''));
                 $fee = $feeRaw === '' ? null : (float)$feeRaw;
-                $markup = $mode === 'safe' ? (float)$platformSettings[$mode][$key]['markup'] : (float)($row['markup'] ?? -1);
-                if ($fee === null || $fee < 0 || $fee > 100 || $markup < 0 || $markup > 500) {
+                $markup = $mode !== 'default' || $key === 'shopee'
+                    ? (float)$platformSettings[$mode][$key]['markup']
+                    : (float)($row['markup'] ?? -1);
+                if ($fee === null || !is_numeric($feeRaw) || $fee < 0 || $fee > 100 || $markup < 0 || $markup > 500) {
                     $this->session->set_flashdata('error', 'Markup harus 0–500% dan potongan merchant 0–100%. Pengaturan belum disimpan.');
                     redirect('pos/online-food/pricing');
                     return;
                 }
-                $basis = $mode === 'promo' ? strtoupper((string)($row['fee_basis'] ?? 'LIST')) : 'LIST';
+                $basis = $mode === 'promo' && $key !== 'shopee' ? strtoupper((string)($row['fee_basis'] ?? 'LIST')) : 'LIST';
                 $platformSettings[$mode][$key] = [
                     'label' => $label, 'fee' => $fee,
                     'markup' => $markup,

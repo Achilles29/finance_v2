@@ -24,6 +24,43 @@
       box.disabled=all.length===0;
     });
   }
+  function appendDetail(panel, items) {
+    panel.replaceChildren();
+    if (!items || !items.length) { panel.textContent='Rincian sumber tidak tersedia atau transaksi sudah tidak ditemukan.'; return; }
+    items.forEach(function (item) {
+      const card=document.createElement('section'); card.className='admin-inbox-detail-card';
+      const title=document.createElement('div'); title.className='admin-inbox-detail-title'; title.textContent=item.title||'Rincian'; card.append(title);
+      const grid=document.createElement('div'); grid.className='admin-inbox-detail-grid';
+      (Array.isArray(item.fields)?item.fields:[]).forEach(function (field) {
+        const row=document.createElement('div'); row.className='admin-inbox-detail-field';
+        const label=document.createElement('strong'); label.textContent=(field.label||'')+': ';
+        const value=document.createElement('span'); value.textContent=field.value||'-';
+        row.append(label,value); grid.append(row);
+      });
+      card.append(grid); panel.append(card);
+    });
+  }
+  async function expandDetail(button) {
+    const id=button.dataset.inboxExpand;
+    const panel=document.querySelector('[data-inbox-detail-panel="'+CSS.escape(id)+'"]');
+    if (!panel) return;
+    const opening=panel.classList.contains('d-none');
+    panel.classList.toggle('d-none',!opening); button.setAttribute('aria-expanded',opening?'true':'false');
+    const icon=document.createElement('i'); icon.className='ri '+(opening?'ri-arrow-up-s-line':'ri-arrow-down-s-line')+' me-1';
+    button.replaceChildren(icon,document.createTextNode(opening?'Tutup rincian':'Rincian'));
+    if (!opening || panel.dataset.loaded==='1' || panel.dataset.loading==='1') return;
+    const root=document.getElementById('adminInboxPage');
+    const base=root?.dataset.inboxDetail;
+    if (!base) { panel.textContent='Endpoint rincian tidak tersedia.'; return; }
+    panel.dataset.loading='1'; panel.textContent='Memuat rincian...';
+    try {
+      const response=await fetch(base+'/'+encodeURIComponent(id),{credentials:'same-origin',headers:{'Accept':'application/json'}});
+      const data=await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.message||'Rincian gagal dimuat.');
+      appendDetail(panel,data.items||[]); panel.dataset.loaded='1';
+    } catch (error) { panel.textContent=error.message||'Rincian gagal dimuat.'; }
+    finally { delete panel.dataset.loading; }
+  }
   function bellRows(rows) {
     document.querySelectorAll('[data-inbox-bell-list]').forEach(function (list) {
       list.replaceChildren();
@@ -48,10 +85,12 @@
     return result;
   }
   document.addEventListener('click', async function (event) {
+    const expandButton=event.target.closest('[data-inbox-expand]');
     const markButton=event.target.closest('[data-inbox-mark]');
     const markAll=event.target.closest('[data-inbox-read-all]');
     const markSelected=event.target.closest('[data-inbox-read-selected]');
     const selectAll=event.target.closest('[data-inbox-select-all]');
+    if (expandButton) { await expandDetail(expandButton); return; }
     if (selectAll) { document.querySelectorAll('[data-inbox-select]').forEach(function(box){box.checked=selectAll.checked;}); updateSelection(); return; }
     if (event.target.closest('[data-inbox-select]')) { updateSelection(); return; }
     if (markButton) { markButton.disabled=true; try { await mark(markButton.dataset.inboxMark); window.location.reload(); } catch (_) { markButton.disabled=false; } return; }

@@ -790,6 +790,70 @@ class Attendance_model extends CI_Model
             ->get()->result_array();
     }
 
+    public function count_month_matrix_employees(array $filters): int
+    {
+        $this->build_month_matrix_employee_query($filters, false);
+        return (int)$this->db->count_all_results();
+    }
+
+    public function list_month_matrix_employees(array $filters, int $limit, int $offset): array
+    {
+        $this->build_month_matrix_employee_query($filters, true);
+        return $this->db->order_by('e.division_id', 'ASC')->order_by('e.position_id', 'ASC')
+            ->order_by('e.employee_name', 'ASC')->order_by('e.employee_code', 'ASC')
+            ->limit(max(1, $limit), max(0, $offset))->get()->result_array();
+    }
+
+    private function build_month_matrix_employee_query(array $filters, bool $withSelect): void
+    {
+        if ($withSelect) $this->db->select('e.id AS employee_id,e.employee_code,e.employee_name,e.division_id,d.division_name,p.position_name', false);
+        $this->db->from('org_employee e')
+            ->join('org_division d', 'd.id=e.division_id', 'left')
+            ->join('org_position p', 'p.id=e.position_id', 'left')
+            ->where('e.is_active', 1);
+        if (!empty($filters['division_id'])) $this->db->where('e.division_id', (int)$filters['division_id']);
+        if (!empty($filters['q'])) {
+            $q=trim((string)$filters['q']);
+            $this->db->group_start()->like('e.employee_code',$q)->or_like('e.employee_name',$q)
+                ->or_like('d.division_name',$q)->or_like('p.position_name',$q)->group_end();
+        }
+    }
+
+    public function list_month_matrix_days(array $employeeIds, string $dateStart, string $dateEnd): array
+    {
+        $ids=array_values(array_unique(array_filter(array_map('intval',$employeeIds),static fn(int $id):bool=>$id>0)));
+        if (!$ids) return [];
+        return $this->db->select("ss.employee_id,ss.schedule_date,ss.shift_id,ss.notes AS schedule_notes,
+                s.shift_code,s.shift_name,s.start_time,s.end_time,s.is_overnight,s.grace_late_minute,
+                ad.id AS daily_id,ad.checkin_at,ad.checkout_at,ad.attendance_status,ad.late_minutes,ad.early_leave_minutes,
+                ad.work_minutes,ad.overtime_minutes,ad.overtime_pay,ad.daily_salary_amount,ad.source_type,ad.remarks,
+                CASE WHEN ad.source_type='PENDING_APPROVAL' OR EXISTS (
+                    SELECT 1 FROM att_pending_request pr WHERE pr.employee_id=ss.employee_id AND pr.request_date=ss.schedule_date AND pr.status='APPROVED'
+                ) THEN 1 ELSE 0 END AS from_request",false)
+            ->from('att_shift_schedule ss')
+            ->join('att_shift s','s.id=ss.shift_id','left')
+            ->join('att_daily ad','ad.employee_id=ss.employee_id AND ad.attendance_date=ss.schedule_date','left')
+            ->where_in('ss.employee_id',$ids)->where('ss.schedule_date >=',$dateStart)->where('ss.schedule_date <=',$dateEnd)
+            ->order_by('ss.schedule_date','ASC')->get()->result_array();
+    }
+
+    public function get_month_matrix_day_detail(int $employeeId, string $date): ?array
+    {
+        $schedule=$this->db->select('ss.employee_id,ss.schedule_date,ss.notes AS schedule_notes,s.shift_code,s.shift_name,s.start_time,s.end_time,s.is_overnight,s.grace_late_minute,
+                ad.id AS daily_id,ad.checkin_at,ad.checkout_at,ad.attendance_status,ad.late_minutes,ad.early_leave_minutes,ad.work_minutes,ad.overtime_minutes,ad.overtime_pay,ad.daily_salary_amount,ad.source_type,ad.remarks,
+                e.employee_code,e.employee_name,d.division_name,p.position_name',false)
+            ->from('att_shift_schedule ss')->join('att_shift s','s.id=ss.shift_id','left')
+            ->join('att_daily ad','ad.employee_id=ss.employee_id AND ad.attendance_date=ss.schedule_date','left')
+            ->join('org_employee e','e.id=ss.employee_id','inner')->join('org_division d','d.id=e.division_id','left')->join('org_position p','p.id=e.position_id','left')
+            ->where('ss.employee_id',$employeeId)->where('ss.schedule_date',$date)->where('e.is_active',1)->limit(1)->get()->row_array();
+        if (!$schedule) return null;
+        $schedule['requests']=$this->db->select('id,request_type,requested_checkin_at,requested_checkout_at,requested_status,reason,status,approval_notes,approved_at,created_at')
+            ->from('att_pending_request')->where('employee_id',$employeeId)->where('request_date',$date)->where('status','APPROVED')->order_by('approved_at','DESC')->get()->result_array();
+        $schedule['overtime_entries']=$this->db->select('overtime_hours,total_overtime_pay,start_at,end_at,notes,status')
+            ->from('att_overtime_entry')->where('employee_id',$employeeId)->where('overtime_date',$date)->where('status','APPROVED')->order_by('start_at','ASC')->get()->result_array();
+        return $schedule;
+    }
+
     private function build_daily_query(array $f, bool $withSelect): void
     {
         if ($withSelect) {

@@ -122,11 +122,11 @@ $renderRows = static function () use ($rows, $fmt): void {
         <?php $tabRates = is_array($platformSettings[$tab] ?? null) ? $platformSettings[$tab] : []; ?>
         <form method="post" class="ofp-pane-settings">
           <div class="ofp-settings-layout"><div class="ofp-rate-grid">
-            <?php foreach ($labels as $key => $label): $rate = $tabRates[$key] ?? ['fee' => 10, 'markup' => 12, 'fee_basis' => 'LIST']; ?>
+            <?php foreach ($labels as $key => $label): $rate = $tabRates[$key] ?? ['fee' => $key === 'shopee' ? 25 : 10, 'markup' => 12, 'fee_basis' => 'LIST']; ?>
               <section class="ofp-rate"><h6><?php echo html_escape($label); ?></h6><div class="row g-2 align-items-end">
-                <?php if ($tab === 'default'): ?><div class="col-4"><label class="ofp-label" for="markup_<?php echo $tab . '_' . $key; ?>">Markup (%)</label><input class="form-control ofp-markup" id="markup_<?php echo $tab . '_' . $key; ?>" name="settings[<?php echo $tab; ?>][<?php echo $key; ?>][markup]" type="number" min="0" max="500" step="0.01" value="<?php echo html_escape((string)$rate['markup']); ?>"></div><?php endif; ?>
-                <div class="col-<?php echo $tab === 'default' ? '4' : ($tab === 'safe' ? '6' : '6'); ?>"><label class="ofp-label" for="fee_<?php echo $tab . '_' . $key; ?>">Potongan efektif sampai cair (%)</label><input class="form-control ofp-fee" id="fee_<?php echo $tab . '_' . $key; ?>" name="settings[<?php echo $tab; ?>][<?php echo $key; ?>][fee]" type="number" min="0" max="100" step="0.01" value="<?php echo html_escape((string)$rate['fee']); ?>"></div>
-                <?php if ($tab === 'promo'): ?><div class="col-6"><label class="ofp-label" for="basis_<?php echo $tab . '_' . $key; ?>">Potongan dihitung dari</label><select class="form-select ofp-basis" id="basis_<?php echo $tab . '_' . $key; ?>" name="settings[<?php echo $tab; ?>][<?php echo $key; ?>][fee_basis]"><option value="LIST" <?php echo ($rate['fee_basis'] ?? 'LIST') === 'LIST' ? 'selected' : ''; ?>>Harga pasang</option><option value="AFTER_PROMO" <?php echo ($rate['fee_basis'] ?? '') === 'AFTER_PROMO' ? 'selected' : ''; ?>>Harga setelah diskon</option></select></div><?php endif; ?>
+                <?php if ($tab === 'default' && $key !== 'shopee'): ?><div class="col-4"><label class="ofp-label" for="markup_<?php echo $tab . '_' . $key; ?>">Markup (%)</label><input class="form-control ofp-markup" id="markup_<?php echo $tab . '_' . $key; ?>" name="settings[<?php echo $tab; ?>][<?php echo $key; ?>][markup]" type="number" min="0" max="500" step="0.01" value="<?php echo html_escape((string)$rate['markup']); ?>"></div><?php endif; ?>
+                <div class="col-6"><label class="ofp-label" for="fee_<?php echo $tab . '_' . $key; ?>"><?php echo $key === 'shopee' ? 'Potongan gabungan ShopeeFood (%)' : 'Potongan efektif sampai cair (%)'; ?></label><input class="form-control ofp-fee" id="fee_<?php echo $tab . '_' . $key; ?>" name="settings[<?php echo $tab; ?>][<?php echo $key; ?>][fee]" type="number" min="0" max="100" step="0.01" value="<?php echo html_escape((string)$rate['fee']); ?>"></div>
+                <?php if ($key === 'shopee'): ?><div class="col-6 ofp-muted">Dari harga jual, termasuk biaya dan pajak. Harga pasang dihitung otomatis agar target cair tercapai.</div><?php elseif ($tab === 'promo'): ?><div class="col-6"><label class="ofp-label" for="basis_<?php echo $tab . '_' . $key; ?>">Potongan dihitung dari</label><select class="form-select ofp-basis" id="basis_<?php echo $tab . '_' . $key; ?>" name="settings[<?php echo $tab; ?>][<?php echo $key; ?>][fee_basis]"><option value="LIST" <?php echo ($rate['fee_basis'] ?? 'LIST') === 'LIST' ? 'selected' : ''; ?>>Harga pasang</option><option value="AFTER_PROMO" <?php echo ($rate['fee_basis'] ?? '') === 'AFTER_PROMO' ? 'selected' : ''; ?>>Harga setelah diskon</option></select></div><?php endif; ?>
               </div></section>
             <?php endforeach; ?>
           </div><div class="ofp-settings-actions"><button class="btn btn-sm btn-outline-success" type="submit">Simpan pengaturan</button><button type="button" class="btn btn-sm btn-outline-primary" data-ofp-recalculate>Hitung ulang</button><span class="ofp-muted" data-ofp-recalc-status aria-live="polite"></span></div></div>
@@ -135,7 +135,7 @@ $renderRows = static function () use ($rows, $fmt): void {
           <div class="ofp-note mb-1">Masukkan diskon promo dan porsi yang ditanggung merchant. Harga pasang dihitung mundur agar uang cair minimal menutup Harga + Packaging. Potongan efektif penyedia sudah mencakup komponen biaya/pajak dari settlement; tidak ditambahkan lagi sebagai pajak terpisah.</div>
           <div class="ofp-toolbar mb-1"><span class="ofp-muted">Diskon promo diterapkan berurutan; harga dihitung untuk setiap produk dan penyedia.</span><button type="button" class="btn btn-sm btn-outline-success" id="ofp_add_promo">+ Tambah promo</button></div><div class="ofp-promo-area" id="ofp_promos"></div>
         <?php elseif ($tab === 'safe'): ?>
-          <div class="ofp-note mb-1">Harga impas agar uang cair menutup HPP live + HPP packaging. Biaya iklan dan pajak belum termasuk.</div>
+          <div class="ofp-note mb-1">Harga impas agar uang cair menutup HPP live + HPP packaging. ShopeeFood menggunakan satu potongan gabungan termasuk biaya dan pajak. Biaya tambahan di luar potongan yang diisi belum diperhitungkan.</div>
         <?php endif; ?>
         <div class="ofp-pane-tools"><strong><?php echo html_escape($title); ?> <span class="ofp-muted">(<?php echo count($rows); ?> produk)</span></strong><label class="ofp-muted">Baris <select class="form-select form-select-sm d-inline-block ms-1 ofp-page-size" style="width:auto"><option>25</option><option selected>50</option><option>100</option><option value="all">Semua</option></select></label><?php if ($tab === 'promo'): ?><label class="ofp-muted">Pembulatan <select class="form-select form-select-sm d-inline-block ms-1" style="width:auto" id="ofp_rounding"><option value="1">Rp1</option><option value="100">Rp100</option><option value="500" selected>Rp500</option><option value="1000">Rp1.000</option></select></label><?php endif; ?></div>
         <div class="ofp-table-scroll"><table class="table ofp-table"><thead><tr><th>Produk / Divisi</th><th>Harga / HPP Live</th><th>Packaging</th><th>Harga Total</th><?php foreach ($labels as $key => $label): ?><th class="text-end"><?php echo html_escape($label); ?></th><?php endforeach; ?></tr></thead><tbody class="ofp-body"><?php $renderRows(); ?></tbody></table></div>
@@ -155,7 +155,7 @@ $renderRows = static function () use ($rows, $fmt): void {
   const setting=(mode,key,field)=>{const input=document.getElementById(`${field}_${mode}_${key}`);return input?input.value:'';};
   const fees=mode=>Object.fromEntries(keys.map(k=>[k,Math.min(100,Math.max(0,Number(setting(mode,k,'fee'))||0))]));
   const markups=mode=>Object.fromEntries(keys.map(k=>[k,Math.max(0,Number(setting(mode,k,'markup'))||0)]));
-  const bases=mode=>Object.fromEntries(keys.map(k=>[k,setting(mode,k,'basis')||'LIST']));
+  const bases=mode=>Object.fromEntries(keys.map(k=>[k,k==='shopee'?'LIST':setting(mode,k,'basis')||'LIST']));
   const promos=()=>[...document.querySelectorAll('.ofp-promo-row')].map(row=>({name:row.querySelector('[data-name]').value.trim(),kind:row.querySelector('[data-kind]').value,value:Number(row.querySelector('[data-value]').value)||0,merchant:Number(row.querySelector('[data-merchant]').value)||0}));
   function packList(row){try{return JSON.parse(row.dataset.packs||'[]');}catch(e){return[];}}
   function selectedPack(row){const select=row.querySelector('[data-pack-select]');return packList(row).find(p=>String(p.id)===select.value)||{price:0,cost:0,name:''};}
@@ -175,8 +175,13 @@ $renderRows = static function () use ($rows, $fmt): void {
         listPrice=hpp>0?calc.solvePrice(hpp,fee,'LIST',[],500):null;
         result=listPrice===null?null:calc.evaluate(listPrice,fee,'LIST',[]);
       }
+      if(key==='shopee'){
+        const target=mode==='safe'?hpp:total,step=mode==='promo'?(Number(document.getElementById('ofp_rounding').value)||500):500;
+        listPrice=mode==='safe'&&hpp<=0?null:calc.solvePrice(target,fee,'LIST',activePromos,step);
+        result=listPrice===null?null:calc.evaluate(listPrice,fee,'LIST',activePromos);
+      }
       const price=cell.querySelector('[data-list-price]'),cash=cell.querySelector('[data-cash]'),delta=cell.querySelector('[data-delta]'),detail=cell.querySelector('[data-detail]');
-      if(listPrice===null||result===null){price.textContent='HPP tidak tersedia';cash.textContent='Tidak dapat dihitung';delta.textContent='';detail.textContent='';continue;}
+      if(listPrice===null||result===null){price.textContent=mode==='safe'&&hpp<=0?'HPP tidak tersedia':'Target cair tidak tercapai';cash.textContent='Tidak dapat dihitung';delta.textContent='';delta.className='';detail.textContent='';continue;}
       price.textContent=money(listPrice);
       if(mode==='safe'){
         cash.textContent=`Uang cair ${money(result.net)}`;delta.textContent=`Selisih vs HPP ${signed(result.net-hpp)}`;delta.className=result.net<hpp?'ofp-delta-negative':'ofp-delta-positive';detail.textContent='Batas impas setelah fee';
@@ -188,7 +193,10 @@ $renderRows = static function () use ($rows, $fmt): void {
         detail.textContent=`Markup ${markup}% · potongan efektif ${fee}%`;
       }
       if(mode==='safe')delta.textContent+=` · impas setelah fee`;
-      else if(mode==='default')delta.textContent+=` · markup ${markup}% · potongan ${fee}%`;
+      else if(mode==='default'){
+        const shownMarkup=key==='shopee'?(total>0?new Intl.NumberFormat('id-ID',{maximumFractionDigits:2}).format((listPrice/total-1)*100):'0'):markup;
+        delta.textContent+=` · markup ${shownMarkup}% · potongan ${fee}%`;
+      }
       else delta.textContent+=` · fee ${feeBases[key]==='LIST'?'sebelum':'setelah'} promo`;
       detail.textContent='';
     }

@@ -92,6 +92,17 @@ class Admin_inbox extends MY_Controller
         } catch (Throwable $error) { $this->json(['ok'=>false,'message'=>'Notifikasi belum dapat dimuat.'],503); }
     }
 
+    public function detail($id = 0): void
+    {
+        $this->require_superadmin();
+        if (!$this->Admin_inbox_model->ready()) { $this->json(['ok'=>false,'message'=>'Kotak masuk belum siap.'],503); return; }
+        try {
+            $detail=$this->Admin_inbox_model->detail($this->userId(),(int)$id);
+            if ($detail===null) { $this->json(['ok'=>false,'message'=>'Pesan tidak ditemukan.'],404); return; }
+            $this->json(['ok'=>true,'items'=>$detail['items']??[]]);
+        } catch (Throwable $error) { $this->json(['ok'=>false,'message'=>'Rincian pesan belum dapat dimuat.'],503); }
+    }
+
     public function mark_read(): void
     {
         $this->require_superadmin();

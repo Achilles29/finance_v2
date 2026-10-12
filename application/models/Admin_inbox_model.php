@@ -39,9 +39,10 @@ class Admin_inbox_model extends CI_Model
     {
         $events = [];
         if ($this->db->table_exists('att_pending_request') && $this->db->table_exists('org_employee')) {
+            $monthStart=date('Y-m-01'); $monthEnd=date('Y-m-t');
             $rows = $this->db->query("SELECT r.id,r.request_date,r.request_type,r.created_at,e.employee_name
                 FROM att_pending_request r JOIN org_employee e ON e.id=r.employee_id
-                WHERE r.status='PENDING' ORDER BY r.created_at DESC,r.id DESC")->result_array();
+                WHERE r.status='PENDING' AND r.request_date BETWEEN ? AND ? ORDER BY r.created_at DESC,r.id DESC",[$monthStart,$monthEnd])->result_array();
             foreach ($rows as $row) {
                 $id=(int)$row['id'];
                 $events[]=$this->event('ATTENDANCE_PENDING','ATTENDANCE:'.$id,$id,'Pengajuan absensi menunggu',
@@ -90,12 +91,12 @@ class Admin_inbox_model extends CI_Model
                 $domain=strtoupper((string)$row['stock_domain']);
                 $count=(int)$row['item_count'];
                 $qty=number_format((float)$row['remaining_qty'],2,',','.');
-                $value='Rp '.number_format((float)$row['estimated_value'],0,',','.');
+                $value='Rp '.number_format((float)$row['estimated_value'],2,',','.');
                 $identity=[$domain,$row['location_scope'],$row['division_id'],$row['destination_type'],$row['item_id'],$row['material_id'],$row['component_id'],$row['buy_uom_id'],$row['content_uom_id'],$row['profile_key']];
                 $where=trim(implode(' / ',array_filter([(string)$row['division_name'],(string)$row['destination_type']])), ' /');
                 $context=($where!==''?' · '.$where:'');
                 $events[]=$this->event('STOCK_DEFICIT_ACTIVE','STOCK_DEFICIT:'.hash('sha256',json_encode($identity)) ,(int)$row['id'],'Defisit stok aktif · '.(string)$row['inventory_name'],
-                    $count.' kejadian terbuka'.$context.' · sisa '.$qty.' · estimasi '.$value,
+                    $count.' profil terbuka'.$context.' · sisa '.$qty.' · nilai '.$value,
                     'inventory/stock/deficits/detail/'.(int)$row['id'],'HIGH');
             }
         }
@@ -167,6 +168,102 @@ class Admin_inbox_model extends CI_Model
         $this->applyListFilter($userId,$filter);
         return $this->db->order_by('updated_at','DESC')->order_by('id','DESC')
             ->limit(max(1,min(50,$limit)),max(0,$offset))->get()->result_array();
+    }
+
+    private function detailField(string $label, $value): array
+    {
+        $value=is_scalar($value)?trim((string)$value):'';
+        return ['label'=>$label,'value'=>$this->clean($value!==''?$value:'-',240)];
+    }
+
+    private function quantity($value, string $unit=''): string
+    {
+        return number_format((float)$value,2,',','.').($unit!==''?' '.$unit:'');
+    }
+
+    public function detail(int $userId, int $inboxId): ?array
+    {
+        $inbox=$this->db->select('event_code,source_id')->from(self::TABLE)
+            ->where('id',$inboxId)->where('recipient_user_id',$userId)->limit(1)->get()->row_array();
+        if (!$inbox) return null;
+        $code=(string)$inbox['event_code'];
+        $id=(int)$inbox['source_id'];
+        $items=[];
+        if ($code==='ATTENDANCE_PENDING' && $this->db->table_exists('att_pending_request')) {
+            $row=$this->db->query("SELECT r.*,e.employee_name,d.division_name FROM att_pending_request r JOIN org_employee e ON e.id=r.employee_id LEFT JOIN org_division d ON d.id=e.division_id WHERE r.id=?",[$id])->row_array();
+            if (!$row) return ['items'=>[]];
+            $items[]=['title'=>'Permintaan absensi','fields'=>[
+                $this->detailField('Pegawai',$row['employee_name']),$this->detailField('Divisi',$row['division_name']??''),
+                $this->detailField('Tanggal',date('d-m-Y',strtotime((string)$row['request_date']))),
+                $this->detailField('Jenis',str_replace('_',' ',(string)$row['request_type'])),
+                $this->detailField('Jam masuk diminta',$row['requested_checkin_at']??''),
+                $this->detailField('Jam pulang diminta',$row['requested_checkout_at']??''),
+                $this->detailField('Status diminta',$row['requested_status']??''),
+                $this->detailField('Alasan',$row['reason']??''),
+            ]];
+        } elseif ($code==='DIVISION_REQUEST_PENDING' && $this->db->table_exists('pur_division_request_line')) {
+            $header=$this->db->query("SELECT r.request_no,r.request_date,r.needed_date,r.destination_type,r.notes,d.name division_name FROM pur_division_request r LEFT JOIN mst_operational_division d ON d.id=r.division_id WHERE r.id=?",[$id])->row_array();
+            if (!$header) return ['items'=>[]];
+            $items[]=['title'=>'Pengajuan '.(string)$header['request_no'],'fields'=>[
+                $this->detailField('Divisi',$header['division_name']??''),$this->detailField('Tujuan',$header['destination_type']),
+                $this->detailField('Tanggal pengajuan',date('d-m-Y',strtotime((string)$header['request_date']))),
+                $this->detailField('Dibutuhkan',$header['needed_date']??''),$this->detailField('Catatan',$header['notes']??''),
+            ]];
+            $lines=$this->db->query("SELECT l.*,COALESCE(i.item_name,m.material_name,l.profile_name,'Barang') item_name,v.vendor_name FROM pur_division_request_line l LEFT JOIN mst_item i ON i.id=l.item_id LEFT JOIN mst_material m ON m.id=l.material_id LEFT JOIN mst_vendor v ON v.id=l.vendor_id WHERE l.request_id=? ORDER BY l.line_no LIMIT 100",[$id])->result_array();
+            foreach($lines as $line){
+                $profile=trim((string)($line['profile_brand']??''));
+                $items[]=['title'=>(string)$line['item_name'].($profile!==''?' / '.$profile:''),'fields'=>[
+                    $this->detailField('Jumlah diminta',$this->quantity($line['qty_buy_requested'],$line['profile_buy_uom_code']??'')),
+                    $this->detailField('Setara isi',$this->quantity($line['qty_content_requested'],$line['profile_content_uom_code']??'')),
+                    $this->detailField('Rute',str_replace('_',' ',(string)$line['routed_to'])),
+                    $this->detailField('Dialokasikan SR / PO',$this->quantity($line['qty_content_to_sr'],$line['profile_content_uom_code']??'').' / '.$this->quantity($line['qty_content_to_po'],$line['profile_content_uom_code']??'')),
+                    $this->detailField('Vendor',$line['vendor_name']??''),$this->detailField('Catatan',$line['notes']??''),
+                ]];
+            }
+        } elseif ($code==='STOCK_ADJUSTMENT_POSTED' && $this->db->table_exists('inv_stock_adjustment_line')) {
+            $header=$this->db->query("SELECT a.*,d.name division_name,cu.username created_name,pu.username posted_name FROM inv_stock_adjustment a LEFT JOIN mst_operational_division d ON d.id=a.division_id LEFT JOIN auth_user cu ON cu.id=a.created_by LEFT JOIN auth_user pu ON pu.id=a.posted_by WHERE a.id=?",[$id])->row_array();
+            if (!$header) return ['items'=>[]];
+            $items[]=['title'=>'Dokumen '.(string)$header['adjustment_no'],'fields'=>[
+                $this->detailField('Tanggal',date('d-m-Y',strtotime((string)$header['adjustment_date']))),
+                $this->detailField('Lokasi',trim((string)$header['stock_scope'].' / '.(string)($header['division_name']??'').' / '.(string)$header['destination_type'],' /')),
+                $this->detailField('Catatan / alasan umum',$header['notes']??''),
+                $this->detailField('Dibuat oleh',$header['created_name']??''),$this->detailField('Diposting oleh',$header['posted_name']??''),
+                $this->detailField('Waktu posting',$header['posted_at']??''),
+            ]];
+            $lines=$this->db->query("SELECT l.*,COALESCE(i.item_name,m.material_name,l.profile_name,'Barang') item_name FROM inv_stock_adjustment_line l LEFT JOIN mst_item i ON i.id=l.item_id LEFT JOIN mst_material m ON m.id=l.material_id WHERE l.adjustment_id=? ORDER BY l.line_no LIMIT 100",[$id])->result_array();
+            foreach($lines as $line){
+                $unit=(string)($line['profile_content_uom_code']??''); $fields=[];
+                $fields[]=$this->detailField('Mode input',str_replace('_',' ',(string)$line['input_mode']));
+                $fields[]=$this->detailField('Saldo tersedia saat input',$this->quantity($line['available_qty_content'],$unit));
+                if($line['system_qty_snapshot_content']!==null) $fields[]=$this->detailField('Stok sistem ke fisik',$this->quantity($line['system_qty_snapshot_content'],$unit).' -> '.$this->quantity($line['physical_qty_snapshot_content'],$unit));
+                foreach([
+                    ['qty_adjustment_plus_content','adjustment_plus_reason_code','Penambahan'],['qty_variance_content','variance_reason_code','Selisih / koreksi'],
+                    ['qty_waste_content','waste_reason_code','Waste'],['qty_spoil_content','spoil_reason_code','Spoilage'],['qty_process_loss_content','process_loss_reason_code','Process loss'],
+                ] as [$qtyCol,$reasonCol,$label]){
+                    $qty=(float)($line[$qtyCol]??0); if(abs($qty)<0.0001) continue;
+                    $reason=trim((string)($line[$reasonCol]??''));
+                    $fields[]=$this->detailField($label,$this->quantity($qty,$unit).($reason!==''?' · Alasan: '.str_replace('_',' ',$reason):''));
+                }
+                if((float)$line['deficit_settled_qty_content']>0) $fields[]=$this->detailField('Defisit tertutup',$this->quantity($line['deficit_settled_qty_content'],$unit));
+                $fields[]=$this->detailField('Nilai satuan','Rp '.number_format((float)$line['unit_cost'],0,',','.'));
+                if(trim((string)$line['note'])!=='') $fields[]=$this->detailField('Catatan baris',$line['note']);
+                $profile=trim(implode(' / ',array_filter([(string)($line['profile_brand']??''),(string)($line['profile_description']??'')])));
+                $items[]=['title'=>(string)$line['item_name'].($profile!==''?' · '.$profile:''),'fields'=>$fields?:[$this->detailField('Perubahan','Tidak ada quantity yang tercatat')]];
+            }
+        } elseif ($code==='STOCK_DEFICIT_ACTIVE' && $this->db->table_exists('inv_stock_deficit')) {
+            $base=$this->db->query("SELECT d.*,COALESCE(i.item_name,m.material_name,c.component_name,'Barang') item_name,od.name division_name FROM inv_stock_deficit d LEFT JOIN mst_item i ON i.id=d.item_id LEFT JOIN mst_material m ON m.id=d.material_id LEFT JOIN mst_component c ON c.id=d.component_id LEFT JOIN mst_operational_division od ON od.id=d.division_id WHERE d.id=?",[$id])->row_array();
+            if (!$base) return ['items'=>[]];
+            $related=$this->db->query("SELECT COALESCE(SUM(qty_remaining),0) qty_remaining,COALESCE(SUM(estimated_total_value),0) estimated_total_value FROM inv_stock_deficit WHERE status='OPEN' AND qty_remaining>0 AND stock_domain=? AND location_scope=? AND division_id <=> ? AND destination_type <=> ? AND item_id <=> ? AND material_id <=> ? AND component_id <=> ? AND buy_uom_id <=> ? AND content_uom_id <=> ? AND profile_key <=> ?",[
+                $base['stock_domain'],$base['location_scope'],$base['division_id'],$base['destination_type'],$base['item_id'],$base['material_id'],$base['component_id'],$base['buy_uom_id'],$base['content_uom_id'],$base['profile_key'],
+            ])->row_array()??[];
+            $where=trim(implode(' / ',array_filter([(string)($base['division_name']??''),(string)($base['destination_type']??'')])), ' /');
+            $items[]=['title'=>(string)$base['item_name'],'fields'=>[
+                $this->detailField('Lokasi',$where!==''?$where:(string)$base['location_scope']),
+                $this->detailField('Sisa defisit',$this->quantity($related['qty_remaining']??0)),
+                $this->detailField('Nilai estimasi','Rp '.number_format((float)($related['estimated_total_value']??0),2,',','.')),
+            ]];
+        }
+        return ['items'=>$items];
     }
 
     public function markRead(int $userId, int $id): bool

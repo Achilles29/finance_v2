@@ -498,6 +498,24 @@
       "dependencies": ["2026-10-07c-module-notification-report-scan-state"],
       "classification": "schema",
       "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-08a-attendance-month-matrix-menu",
+      "order": 2026100801,
+      "path": "sql/2026-10-08a_attendance_month_matrix_menu.sql",
+      "sha256": "e58da8e3c0f2cf9815588adf32345fde446ff2ca5be8069aa5737ec775d0578d",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "seed",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-09a-grabfood-stock-audit",
+      "order": 2026100901,
+      "path": "sql/2026-10-09a_grabfood_stock_audit.sql",
+      "sha256": "fae6357744b6d12e93a17e0996eb5ce5cc991f35e2bf90b15075fb7d3f5f89cb",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation", "2026-09-06i-a3-sidebar-task-oriented-layout", "2026-10-07d-notification-delivery-policy"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
     }
   ]
 }

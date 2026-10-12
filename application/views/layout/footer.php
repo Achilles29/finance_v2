@@ -61,7 +61,7 @@ window.FINANCE_SIDEBAR_FAVORITE_CSRF = <?= json_encode((string)($sidebar_favorit
 $inboxUser = is_array($current_user ?? null) ? $current_user : [];
 if (!empty($inboxUser['is_superadmin'])):
 ?>
-<script src="<?= base_url('assets/js/admin-inbox.js?v=20261007c') ?>" defer></script>
+<script src="<?= base_url('assets/js/admin-inbox.js?v=20261007d') ?>" defer></script>
 <?php endif; ?>
 </body>
 </html>

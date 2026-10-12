@@ -27,6 +27,7 @@ $route['admin-inbox/poll'] = 'admin_inbox/poll';
 $route['admin-inbox/read'] = 'admin_inbox/mark_read';
 $route['admin-inbox/read-all'] = 'admin_inbox/mark_all_read';
 $route['admin-inbox/read-selected'] = 'admin_inbox/mark_selected_read';
+$route['admin-inbox/detail/(:num)'] = 'admin_inbox/detail/$1';
 $route['notification-center'] = 'notification_center/index';
 $route['notification-center/save'] = 'notification_center/save';
 
@@ -38,7 +39,9 @@ $route['settings/change-password']  = 'settings/change_password';
 $route['guide'] = 'user_guide/index';
 
 // Attendance
+$route['attendance/recap'] = 'attendance/matrix';
 $route['attendance/settings'] = 'attendance/settings';
+$route['attendance/recap/detail/(:num)'] = 'attendance/matrix_detail/$1';
 $route['attendance/daily'] = 'attendance/daily';
 $route['attendance/logs'] = 'attendance/logs';
 $route['attendance/schedules'] = 'attendance/schedules';
@@ -623,6 +626,11 @@ $route['pos/online-food/orders/verify/(:num)'] = 'pos/online_food_order_verify/$
 $route['pos/online-food/orders/reject/(:num)'] = 'pos/online_food_order_reject/$1';
 $route['pos/online-food/settings'] = 'pos/online_food_settings';
 $route['pos/online-food/pricing'] = 'pos/online_food_pricing';
+$route['pos/grabfood-stock'] = 'grabfood_stock/index';
+$route['pos/grabfood-stock/store/save'] = 'grabfood_stock/save_store';
+$route['pos/grabfood-stock/mapping/save'] = 'grabfood_stock/save_mapping';
+$route['pos/grabfood-stock/mapping/deactivate/(:num)'] = 'grabfood_stock/deactivate_mapping/$1';
+$route['pos/grabfood-stock/snapshot/import'] = 'grabfood_stock/import_snapshot';
 $route['pos/online-food/locations'] = 'pos/online_food_locations';
 $route['pos/online-food/locations/data'] = 'pos/online_food_locations_data';
 $route['pos/online-food/locations/member-search'] = 'pos/online_food_location_member_search';

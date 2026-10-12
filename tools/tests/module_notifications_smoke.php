@@ -44,6 +44,12 @@ $message = Module_notification::message('SELF_ORDER', ['order_no' => "ABC\nInjec
 $check(strlen($message) <= 3900 && mb_check_encoding($message, 'UTF-8'), 'Telegram byte limit and valid UTF8');
 $check(strpos($message, 'bukan konfirmasi pembayaran') !== false && strpos($message, "ABC\nInjected") === false, 'no payment claims or injected newlines');
 $check(strpos($message, 'item lainnya') !== false, 'long item list summarized');
+$posMessage=Module_notification::message('POS_ORDER_INCOMING',[
+    'order_no'=>'POS-1','ordered_at'=>'2026-10-08 12:00:00','status'=>'CONFIRMED','customer_name'=>'Fixture Customer',
+    'notification_customer_name'=>'Fixture Customer','outlet_name'=>'BAR','grand_total'=>12000,
+],[['product_name'=>'Latte','qty'=>2.0000,'uom_code'=>'CUP','extras'=>[['name'=>'Extra Shot','qty'=>1.0000,'notes'=>'Double']]]],'https://fixture.invalid/pos/1');
+$check(strpos($posMessage,'Customer: Fixture Customer')!==false&&strpos($posMessage,'2 CUP')!==false&&strpos($posMessage,'Extra: Extra Shot x 1 (Double)')!==false,'POS message includes customer, compact unit quantity, and selected extras');
+$check(strpos($posMessage,'2,0000')===false&&strpos($posMessage,'1,0000')===false,'POS quantities omit redundant decimal zeros');
 $policy = require APPPATH . 'config/feature_access.php';
 $source = file_get_contents(APPPATH . 'config/feature_access.php');
 $check(strpos($source, "'PROCUREMENT AUTOMATION_MESSAGING' => 'division_po_sr_notify'") !== false, 'manual endpoint requires both product entitlements');
@@ -59,6 +65,17 @@ $body = substr($body, 0, strpos($body, "\n    public function", 10));
 $check(strpos($body, 'isDivisionRequestAccessible') < strpos($body, 'get_division_request_detail'), 'division scope checked before reading request items');
 $check(strpos($body, 'require_procurement_mutation_csrf()') < strpos($body, 'enqueue_division'), 'manual send is POST/CSRF guarded');
 $check(strpos($body, "\$payload['destination']") === false && strpos($body, "\$payload['phone']") === false, 'manual endpoint accepts no arbitrary recipients');
+$modelSource = file_get_contents(APPPATH . 'models/Module_notification_model.php');
+$check(strpos($modelSource,'cm.member_name')!==false&&strpos($modelSource,'pos_order_line_extra')!==false&&strpos($modelSource,'u.code AS uom_code')!==false,'POS discovery loads customer, unit, and extra details');
+$check(strpos($modelSource, 'e.is_active=1') !== false && strpos($modelSource, 'ss.schedule_date BETWEEN ? AND ? AND (ad.checkin_at IS NULL OR ad.checkout_at IS NULL)') !== false && strpos($modelSource, "modify('first day of this month')") !== false, 'attendance scan is active employees and current month only');
+$check(strpos($modelSource, "elseif (\$row['schedule_date'] === \$date)") !== false && strpos($modelSource, "\$base . '|final'") !== false, 'today missing check-in remains a direct alert after shift end');
+$check(strpos($modelSource, 'Rincian lot dengan nilai terbesar:') !== false && strpos($modelSource, 'l.qty_balance AS qty') !== false, 'stagnant stock report includes named lot detail and quantity');
+$check(strpos($modelSource, 'p.is_active=1') !== false && strpos($modelSource, 'c.availability_status IN (\'OUT\',\'LIMITED\') AND c.is_dirty=0') !== false && strpos($modelSource, 'Ketersediaan produk POS (produk aktif)') !== false, 'stockout report filters active products and includes itemized availability');
+$check(strpos($modelSource, "DATE(a.posted_at)=?") !== false && strpos($modelSource, 'inv_component_adjustment_line') !== false && strpos($modelSource, 'ADJUSTMENT STOK HARI INI') !== false, 'adjustment report is today-only and itemizes material/component changes');
+$check(strpos($modelSource, 'private function notification_url(') !== false && strpos($modelSource, 'canonicalize_message_urls(') !== false && strpos($modelSource, 'canonicalMessage=$this->canonicalize_message_urls') !== false, 'CLI notifications canonicalize localhost links, including pending queued messages');
+$check(strpos($modelSource, 'Rincian:') !== false && strpos($modelSource, 'item_name') !== false && strpos($modelSource, 'list_inventory_health_rows(') !== false && strpos($modelSource, 'movement_ref_type') !== false, 'deficit, inventory mismatch, and unmatched consumption reports include concise actionable detail');
+$check(strpos($modelSource, 'status=\'PENDING\' AND request_date BETWEEN ? AND ?') !== false && strpos($modelSource, '\'status\'=>\'CANCELLED\'') !== false, 'attendance reminders match the current month and cancel obsolete queued reminders');
+$check(strpos($modelSource, 'Rincian terdekat:') !== false && strpos($modelSource, 'Saldo stok negatif ditemukan') !== false && strpos($modelSource, 'Store request ') !== false, 'expiry, negative stock, and pending procurement reports are itemized');
 if (!in_array('--disposable', $argv, true)) {
     echo "Module notifications: {$checks} checks PASS (no DB/network).\n";
     exit;

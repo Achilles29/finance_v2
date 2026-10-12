@@ -410,10 +410,17 @@ $buildPageItems = static function (int $page, int $totalPages): array {
         ?>
         <div class="col-md-2 mb-2">
           <label class="form-label mb-1"><?php echo html_escape((string)($filterDefinition['label'] ?? ucfirst(str_replace('_', ' ', $filterName)))); ?></label>
-          <select class="form-select" name="<?php echo html_escape($filterName); ?>">
+          <?php
+            $taxonomyLevel = $entity === 'product' ? [
+              'product_division_id' => 'division',
+              'classification_id' => 'classification',
+              'product_category_id' => 'category',
+            ][$filterName] ?? '' : '';
+          ?>
+          <select class="form-select" name="<?php echo html_escape($filterName); ?>" <?php if ($taxonomyLevel !== ''): ?>data-product-taxonomy-filter="<?php echo html_escape($taxonomyLevel); ?>"<?php endif; ?>>
             <option value="">Semua</option>
             <?php foreach ($filterOptions as $option): ?>
-              <option value="<?php echo (int)($option['value'] ?? 0); ?>" <?php echo (int)$filterValue === (int)($option['value'] ?? 0) ? 'selected' : ''; ?>>
+              <option value="<?php echo (int)($option['value'] ?? 0); ?>" <?php if ($taxonomyLevel === 'classification'): ?>data-parent-division="<?php echo (int)($option['parent_division_id'] ?? 0); ?>"<?php elseif ($taxonomyLevel === 'category'): ?>data-parent-division="<?php echo (int)($option['parent_division_id'] ?? 0); ?>" data-parent-classification="<?php echo (int)($option['parent_classification_id'] ?? 0); ?>"<?php endif; ?> <?php echo (int)$filterValue === (int)($option['value'] ?? 0) ? 'selected' : ''; ?>>
                 <?php echo html_escape((string)($option['label'] ?? '')); ?>
               </option>
             <?php endforeach; ?>
@@ -1113,6 +1120,43 @@ $buildPageItems = static function (int $page, int $totalPages): array {
     var masterMutationCsrf = root.getAttribute('data-master-mutation-csrf') || '';
     applyUiEnhancements(root);
     initExtraGroupRelationModal(root);
+
+    var productFilterForm = document.getElementById('filterForm');
+    if (productFilterForm) {
+      var divisionFilter = productFilterForm.querySelector('[data-product-taxonomy-filter="division"]');
+      var classificationFilter = productFilterForm.querySelector('[data-product-taxonomy-filter="classification"]');
+      var categoryFilter = productFilterForm.querySelector('[data-product-taxonomy-filter="category"]');
+      if (divisionFilter && classificationFilter && categoryFilter) {
+        var refreshProductFilters = function (changed) {
+          if (changed === divisionFilter) {
+            classificationFilter.value = '';
+            categoryFilter.value = '';
+          } else if (changed === classificationFilter) {
+            categoryFilter.value = '';
+          }
+
+          var divisionId = divisionFilter.value;
+          var classificationId = classificationFilter.value;
+          classificationFilter.disabled = !divisionId;
+          Array.prototype.forEach.call(classificationFilter.options, function (option) {
+            if (!option.value) return;
+            option.hidden = !divisionId || option.dataset.parentDivision !== divisionId;
+          });
+
+          categoryFilter.disabled = !classificationId;
+          Array.prototype.forEach.call(categoryFilter.options, function (option) {
+            if (!option.value) return;
+            option.hidden = !classificationId
+              || option.dataset.parentDivision !== divisionId
+              || option.dataset.parentClassification !== classificationId;
+          });
+        };
+
+        divisionFilter.addEventListener('change', function () { refreshProductFilters(divisionFilter); });
+        classificationFilter.addEventListener('change', function () { refreshProductFilters(classificationFilter); });
+        refreshProductFilters(null);
+      }
+    }
 
     var form = document.getElementById('filterForm');
     var input = form ? form.querySelector('input[name="q"]') : null;

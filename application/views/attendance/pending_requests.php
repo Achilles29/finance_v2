@@ -66,6 +66,12 @@ $formatClock = static function ($datetime): string {
     $ts = strtotime($raw);
     return $ts ? date('H:i', $ts) : $raw;
 };
+$formatRequestDateTime = static function ($datetime): string {
+    $raw = trim((string)$datetime);
+    if ($raw === '') return '-';
+    $ts = strtotime($raw);
+    return $ts ? date('d/m/Y H:i', $ts) : $raw;
+};
 ?>
 <style>
   .pending-table-wrap {
@@ -139,6 +145,13 @@ $formatClock = static function ($datetime): string {
   .pending-record-box .schedule-box {
     background: #f8f5ff;
     border: 1px solid #ddd4ff;
+    border-radius: 10px;
+    padding: .45rem .6rem;
+    margin-bottom: .45rem;
+  }
+  .pending-record-box .request-box {
+    background: #fff9e9;
+    border: 1px solid #f0d995;
     border-radius: 10px;
     padding: .45rem .6rem;
     margin-bottom: .45rem;
@@ -231,6 +244,8 @@ $this->load->view('layout/_workspace_tabs', get_defined_vars());
           $dailyKey = (int)($r['employee_id'] ?? 0) . '|' . (string)($r['request_date'] ?? '');
           $existingDaily = is_array($existingDailyMap[$dailyKey] ?? null) ? $existingDailyMap[$dailyKey] : null;
           $scheduleRow = is_array($scheduleMap[$dailyKey] ?? null) ? $scheduleMap[$dailyKey] : null;
+          $requestedCheckin = trim((string)($r['requested_checkin_at'] ?? ''));
+          $requestedCheckout = trim((string)($r['requested_checkout_at'] ?? ''));
         ?>
         <tr>
           <td>
@@ -244,8 +259,17 @@ $this->load->view('layout/_workspace_tabs', get_defined_vars());
           </td>
           <td><?php echo html_escape((string)$r['request_type']); ?></td>
           <td>
-            <?php if ($scheduleRow || $existingDaily): ?>
+            <?php if ($scheduleRow || $existingDaily || $requestedCheckin !== '' || $requestedCheckout !== ''): ?>
               <div class="pending-record-box">
+                <?php if ($requestedCheckin !== '' || $requestedCheckout !== ''): ?>
+                  <div class="request-box">
+                    <div class="fw-semibold">Jam yang diusulkan</div>
+                    <div class="meta">
+                      IN: <?php echo html_escape($requestedCheckin !== '' ? $formatRequestDateTime($requestedCheckin) : '-'); ?>
+                      | OUT: <?php echo html_escape($requestedCheckout !== '' ? $formatRequestDateTime($requestedCheckout) : '-'); ?>
+                    </div>
+                  </div>
+                <?php endif; ?>
                 <?php if ($scheduleRow): ?>
                   <div class="schedule-box">
                     <div class="fw-semibold">

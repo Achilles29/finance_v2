@@ -45,7 +45,7 @@ class Notification_center extends MY_Controller
         }
         try {
             $data=$this->input->post('notifications');
-            $this->Module_notification_model->save_center_settings(is_array($data)?$data:[],$this->actor_id());
+            $this->Module_notification_model->save_center_settings(is_array($data)?$data:[],(int)($this->current_user['id']??0));
             $this->session->set_flashdata('success','Status, ritme, dan tujuan notifikasi berhasil disimpan.');
         } catch (Throwable $error) {
             $this->session->set_flashdata('error',$error->getMessage());

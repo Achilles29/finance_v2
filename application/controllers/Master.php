@@ -324,6 +324,51 @@ class Master extends MY_Controller
 
         $listFilters = $this->collectListFilters($cfg);
 
+        if ($entity === 'product') {
+            $divisionOptions = $this->db->select('id AS value, name AS label')->from('mst_product_division')->order_by('sort_order', 'ASC')->order_by('id', 'ASC')->get()->result_array();
+            $classificationOptions = $this->db->select('id AS value, name AS label, product_division_id AS parent_division_id')->from('mst_product_classification')->order_by('sort_order', 'ASC')->order_by('id', 'ASC')->get()->result_array();
+            $categoryOptions = $this->db->select('cat.id AS value, cat.name AS label, cls.product_division_id AS parent_division_id, cat.classification_id AS parent_classification_id', false)
+                ->from('mst_product_category cat')->join('mst_product_classification cls', 'cls.id = cat.classification_id', 'inner')
+                ->order_by('cat.sort_order', 'ASC')->order_by('cat.id', 'ASC')->get()->result_array();
+            $divisionMap = [];
+            foreach ($divisionOptions as $option) $divisionMap[(int)$option['value']] = true;
+            $classificationMap = [];
+            foreach ($classificationOptions as $option) $classificationMap[(int)$option['value']] = $option;
+            $categoryMap = [];
+            foreach ($categoryOptions as $option) $categoryMap[(int)$option['value']] = $option;
+
+            $divisionId = (int)($listFilters['values']['product_division_id'] ?? 0);
+            $classificationId = (int)($listFilters['values']['classification_id'] ?? 0);
+            $categoryId = (int)($listFilters['values']['product_category_id'] ?? 0);
+            if ($divisionId > 0 && !isset($divisionMap[$divisionId])) $divisionId = 0;
+
+            $classification = $classificationMap[$classificationId] ?? null;
+            if ($classificationId > 0 && (!$classification || ($divisionId > 0 && (int)$classification['parent_division_id'] !== $divisionId))) {
+                $classificationId = 0;
+                $categoryId = 0;
+                $classification = null;
+            } elseif ($classification && $divisionId === 0) {
+                $divisionId = (int)$classification['parent_division_id'];
+            }
+
+            $category = $categoryMap[$categoryId] ?? null;
+            if ($categoryId > 0 && !$classificationId && $category) {
+                $classificationId = (int)$category['parent_classification_id'];
+                $classification = $classificationMap[$classificationId] ?? null;
+                if ($classification && $divisionId === 0) $divisionId = (int)$classification['parent_division_id'];
+            }
+            if ($categoryId > 0 && (!$category || !$classification || (int)$category['parent_classification_id'] !== $classificationId || (int)$category['parent_division_id'] !== $divisionId)) {
+                $categoryId = 0;
+            }
+
+            $listFilters['values']['product_division_id'] = $divisionId ?: null;
+            $listFilters['values']['classification_id'] = $classificationId ?: null;
+            $listFilters['values']['product_category_id'] = $categoryId ?: null;
+            $listFilters['options']['product_division_id'] = $divisionOptions;
+            $listFilters['options']['classification_id'] = $classificationOptions;
+            $listFilters['options']['product_category_id'] = $categoryOptions;
+        }
+
         if (($cfg['table'] ?? '') === 'mst_purchase_catalog_vendor') {
             $total = $this->Master_model->count_purchase_catalog_vendor_filtered($q, $isActiveFilter);
         } else {

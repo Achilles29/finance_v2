@@ -237,7 +237,7 @@ return [
     'pages' => [
         'activity_audit' => 'index',
         'assets' => 'index store edit update delete detail group group_quantity lock_bulk lock_asset changes change_create change_store change_detail damage_index damage_create damage damage_store damage_edit damage_update damage_delete labels recon recon_generate recon_detail recon_save recon_post recon_cancel depreciation depreciation_generate depreciation_post depreciation_cancel',
-        'attendance' => 'settings daily logs schedules schedules_v2 schedule_store schedule_update schedule_delete schedule_bulk_store pending_requests overtime_entries overtime_entry_store overtime_entry_update overtime_entry_delete pending_request_action pending_request_bulk_action anomalies master_health estimate estimate_detail meal_calendar ph_assignments ph_assignment_save ph_assignment_delete ph_ledger ph_ledger_store ph_ledger_update ph_ledger_delete ph_ledger_sync_grants ph_recap',
+        'attendance' => 'matrix matrix_detail settings daily logs schedules schedules_v2 schedule_store schedule_update schedule_delete schedule_bulk_store pending_requests overtime_entries overtime_entry_store overtime_entry_update overtime_entry_delete pending_request_action pending_request_bulk_action anomalies master_health estimate estimate_detail meal_calendar ph_assignments ph_assignment_save ph_assignment_delete ph_ledger ph_ledger_store ph_ledger_update ph_ledger_delete ph_ledger_sync_grants ph_recap',
         'audit' => 'roadmap',
         'auth' => 'index do_login logout',
         'business_profile' => 'index',
@@ -248,6 +248,7 @@ return [
         'financial_analysis' => 'index',
         'procurement_reports' => 'sr materials',
         'finance_insights' => 'index',
+        'grabfood_stock' => 'index save_store save_mapping deactivate_mapping import_snapshot',
         'finance_reports' => 'cash_reconciliation revenue_reconciliation cash_vault_daily cash_position financial_estimation bank_daily_recap daily_overview period_close period_close_detail period_close_store period_close_process period_close_reopen targets target_realize_bulk target_detail target_store target_generate_daily_range target_realize target_update target_lines_save',
         'hr_contracts' => 'index templates template_edit template_delete generate view create_draft generate_contract approve sign transition',
         'inventory' => 'index fifo_audit lot_audit',

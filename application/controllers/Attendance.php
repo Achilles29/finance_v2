@@ -9,6 +9,85 @@ class Attendance extends MY_Controller
         $this->load->model('Attendance_model');
     }
 
+    public function matrix()
+    {
+        $this->require_permission('attendance.daily.index', 'view');
+        $month=trim((string)$this->input->get('month',true));
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/',$month)) $month=date('Y-m');
+        $start=$month.'-01'; $end=date('Y-m-t',strtotime($start));
+        $filters=['month'=>$month,'q'=>trim((string)$this->input->get('q',true)),'division_id'=>max(0,(int)$this->input->get('division_id',true))];
+        $perPage=in_array((int)$this->input->get('per_page',true),[10,25,50,100],true)?(int)$this->input->get('per_page',true):25;
+        $total=$this->Attendance_model->count_month_matrix_employees($filters);
+        $pg=$this->build_pagination($total,$perPage,$this->page());
+        $employees=$this->Attendance_model->list_month_matrix_employees($filters,$pg['per_page'],$pg['offset']);
+        $employeeIds=array_map(static fn(array $row):int=>(int)$row['employee_id'],$employees);
+        $matrix=[];
+        foreach($this->Attendance_model->list_month_matrix_days($employeeIds,$start,$end) as $day){
+            $employeeId=(int)$day['employee_id']; $date=(string)$day['schedule_date'];
+            $checkin=trim((string)($day['checkin_at']??'')); $checkout=trim((string)($day['checkout_at']??''));
+            $status=strtoupper((string)($day['attendance_status']??''));
+            $shiftCode=strtoupper(trim((string)($day['shift_code']??'')));
+            $codes=[];
+            $isOff=in_array($shiftCode,['OFF','LIBUR','DAY_OFF'],true)||$status==='OFF'
+                ||($status==='HOLIDAY' && $checkin==='' && $checkout==='');
+            $isFuture=$date>date('Y-m-d');
+            $complete=$checkin!=='' && $checkout!=='';
+            if($isOff) $codes[]='OFF';
+            elseif($isFuture) $codes=[];
+            elseif(in_array($status,['LEAVE','SICK'],true) && !$complete) $codes[]='I';
+            else {
+                $codes[]=$complete?'H':'T';
+                $late=(int)($day['late_minutes']??0);
+                if($late<=0 && $checkin!=='' && !empty($day['start_time'])){
+                    $startAt=strtotime($date.' '.(string)$day['start_time']);
+                    $inAt=strtotime($checkin); $grace=(int)($day['grace_late_minute']??0);
+                    if($startAt>0 && $inAt>$startAt+$grace*60) $late=(int)ceil(($inAt-$startAt-$grace*60)/60);
+                }
+                if($late>0 || $status==='LATE') $codes[]='L';
+                $early=(int)($day['early_leave_minutes']??0)>0;
+                if(!$early && $checkout!=='' && !empty($day['end_time'])){
+                    $endAt=strtotime($date.' '.(string)$day['end_time']); $outAt=strtotime($checkout);
+                    $startTime=(string)($day['start_time']??'');
+                    if(!empty($day['is_overnight']) && $startTime!=='' && (string)$day['end_time']<$startTime) $endAt=strtotime('+1 day',$endAt);
+                    if($endAt>0 && $outAt>0 && $outAt<$endAt) $early=true;
+                }
+                if($early) $codes[]='P';
+            }
+            $day['codes']=$codes; $day['code_label']=implode(',',$codes);
+            $day['from_request']=(int)($day['from_request']??0)===1;
+            $matrix[$employeeId][$date]=$day;
+        }
+        foreach($employeeIds as $employeeId){
+            for($dayNumber=1,$dayCount=(int)date('t',strtotime($start));$dayNumber<=$dayCount;$dayNumber++){
+                $date=sprintf('%s-%02d',$month,$dayNumber);
+                if(isset($matrix[$employeeId][$date])) continue;
+                $matrix[$employeeId][$date]=[
+                    'employee_id'=>$employeeId,'schedule_date'=>$date,'codes'=>['OFF'],'code_label'=>'OFF',
+                    'from_request'=>false,'is_unscheduled_off'=>true,
+                ];
+            }
+        }
+        $data=['title'=>'Rekap Kehadiran Bulanan','active_menu'=>'grp.hr','filters'=>$filters,'employees'=>$employees,'matrix'=>$matrix,
+            'days'=>range(1,(int)date('t',strtotime($start))),'pg'=>$pg,'division_options'=>$this->Attendance_model->get_division_options()];
+        $this->render('attendance/matrix',$data);
+    }
+
+    public function matrix_detail(int $employeeId)
+    {
+        $this->require_permission('attendance.daily.index','view');
+        $date=trim((string)$this->input->get('date',true));
+        if($employeeId<=0 || !preg_match('/^\d{4}-\d{2}-\d{2}$/',$date) || date('Y-m-d',strtotime($date))!==$date){
+            return $this->output->set_status_header(400)->set_content_type('application/json')->set_output(json_encode(['ok'=>false,'message'=>'Tanggal atau pegawai tidak valid.']));
+        }
+        $detail=$this->Attendance_model->get_month_matrix_day_detail($employeeId,$date);
+        if(!$detail) return $this->output->set_status_header(404)->set_content_type('application/json')->set_output(json_encode(['ok'=>false,'message'=>'Jadwal kehadiran tidak ditemukan.']));
+        $this->load->model('Payroll_preview_model');
+        [, $dailyRows]=$this->Payroll_preview_model->estimate_employee_attendance_payroll($employeeId,$date,$date);
+        $estimate=null; foreach($dailyRows as $row) if((string)($row['attendance_date']??'')===$date){$estimate=$row;break;}
+        $detail['payroll_estimate']=$estimate;
+        return $this->output->set_content_type('application/json')->set_output(json_encode(['ok'=>true,'data'=>$detail],JSON_UNESCAPED_UNICODE|JSON_INVALID_UTF8_SUBSTITUTE));
+    }
+
     private function per_page(): int
     {
         $pp = (int)$this->input->get('per_page', true);

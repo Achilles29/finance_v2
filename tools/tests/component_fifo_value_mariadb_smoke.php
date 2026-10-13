@@ -127,14 +127,21 @@ $db->trans_rollback();
 
 // Shared component input path used by production, followed by output removal.
 $db->trans_begin();
+$olderLotIssue = $lots->consumeUsage($identity + ['issue_date' => $day, 'qty_out' => 1,
+    'source_table' => 'pos_stock_commit', 'source_id' => 39, 'source_line_id' => 40]);
+check($olderLotIssue['ok'], 'FIFO usage takes the older opening lot before a later production lot exists');
 invoke($writer, 'post_single_movement', array_replace($payload, ['movement_type' => 'PRODUCTION_IN', 'qty' => 4,
     'unit_cost' => 10, 'total_cost' => 40, 'source_table' => 'inv_component_batch', 'source_id' => 30, 'source_line_id' => null]));
 $newLot = $lots->registerProductionInboundLot($identity + ['qty_in' => 4, 'unit_cost' => 10, 'receipt_date' => $day,
     'lot_no' => 'TEST-BATCH', 'source_table' => 'inv_component_batch', 'source_id' => 30, 'resolve_open_deficit' => false]);
 check($newLot['ok'], 'actual production lot registered');
+$batchHeader = $identity + ['id' => 30, 'batch_date' => $day, 'posted_at' => $day . ' 10:00:00'];
+$fifoGuard = invoke($model, 'guard_component_batch_void_usage', $batchHeader, []);
+check($fifoGuard['ok'], 'usage from an older FIFO lot does not block void of the untouched batch lot');
 $used = $lots->consumeUsage($identity + ['issue_date' => $day, 'lot_id' => $newLot['data']['id'], 'qty_out' => 1,
     'source_table' => 'inv_component_adjustment', 'source_id' => 40, 'source_line_id' => 41]);
 check($used['ok'], 'batch output used by adjustment');
+check(!invoke($model, 'guard_component_batch_void_usage', $batchHeader, [])['ok'], 'FIFO issue from this batch lot blocks void');
 check(!$lots->voidInboundLotsBySource('inv_component_batch', 30)['ok'], 'batch with outstanding consumption cannot void');
 check($lots->rollbackIssueLotsBySource('inv_component_adjustment', 40)['ok'], 'usage returned after adjustment void');
 $productionMovement = $db->from('inv_component_movement_log')->where('source_table', 'inv_component_batch')->where('source_id', 30)->get()->row_array();

@@ -325,6 +325,12 @@ class Master_model extends CI_Model
         return substr('AUTO' . date('His'), 0, $maxLength);
     }
 
+    public function is_auto_code_candidate(string $code, string $name): bool
+    {
+        $code = strtoupper(trim($code));
+        return $code !== '' && $code === $this->build_initial_code($name);
+    }
+
     private function build_initial_code(string $name): string
     {
         $clean = strtoupper(trim(preg_replace('/[^A-Za-z0-9]+/', ' ', $name)));

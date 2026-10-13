@@ -5102,11 +5102,7 @@ class Production_model extends CI_Model
                     $movementUsage['movement_type_label'] = $this->component_movement_type_label((string)($movementUsage['movement_type'] ?? ''));
                 }
                 unset($movementUsage);
-                if (!empty($movementUsages)) {
-                    $canVoid = false;
-                    $first = $movementUsages[0];
-                    $blockReason = 'Output batch sudah terpakai di movement ' . (string)($first['movement_no'] ?? '-') . ' (' . (string)($first['movement_date'] ?? '-') . ').';
-                }
+                // Later movement may have consumed an older FIFO lot, not this batch output.
             }
         }
 
@@ -5182,11 +5178,7 @@ class Production_model extends CI_Model
                 ->order_by('b.batch_date', 'ASC')
                 ->order_by('b.id', 'ASC');
             $batchUsages = $this->db->get()->result_array();
-            if ($canVoid && !empty($batchUsages)) {
-                $canVoid = false;
-                $first = $batchUsages[0];
-                $blockReason = 'Output batch sudah dipakai di batch ' . (string)($first['batch_no'] ?? '-') . ' tanggal ' . (string)($first['batch_date'] ?? '-') . '.';
-            }
+            // Batch input references alone do not prove this batch's lot was consumed.
         }
 
         if ($this->db->table_exists('inv_component_lot') && $this->db->table_exists('inv_component_lot_issue_log') && $this->db->table_exists('inv_component_lot_issue_line')) {
@@ -5208,6 +5200,22 @@ class Production_model extends CI_Model
                 $blockReason = 'Output batch sudah dipakai pada issue FIFO ' . (string)($first['issue_no'] ?? '-') . ' tanggal ' . (string)($first['issue_date'] ?? '-') . '.';
             }
         }
+
+        $batchLotSources = [];
+        foreach ($lotIssueUsages as $usage) {
+            $sourceTable = trim((string)($usage['source_table'] ?? ''));
+            $sourceId = (int)($usage['source_id'] ?? 0);
+            if ($sourceTable !== '' && $sourceId > 0) {
+                $batchLotSources[$sourceTable . ':' . $sourceId] = true;
+            }
+        }
+        $movementUsages = array_values(array_filter($movementUsages, static function (array $usage) use ($batchLotSources): bool {
+            $key = trim((string)($usage['source_table'] ?? '')) . ':' . (int)($usage['source_id'] ?? 0);
+            return isset($batchLotSources[$key]);
+        }));
+        $batchUsages = array_values(array_filter($batchUsages, static function (array $usage) use ($batchLotSources): bool {
+            return isset($batchLotSources['inv_component_batch:' . (int)($usage['id'] ?? 0)]);
+        }));
 
         $inlineOutputCount = 0;
         $inlineUsageCount = 0;
@@ -6687,67 +6695,8 @@ class Production_model extends CI_Model
     private function guard_component_batch_void_usage(array $header, array $batchMovements): array
     {
         $headerId = (int)($header['id'] ?? 0);
-        $componentId = (int)($header['component_id'] ?? 0);
-        $divisionId = !empty($header['division_id']) ? (int)$header['division_id'] : null;
-        $locationType = strtoupper(trim((string)($header['location_type'] ?? '')));
-        $postedAt = trim((string)($header['posted_at'] ?? ''));
-
-        $mainOutputMovement = null;
-        foreach ($batchMovements as $movement) {
-            if ((int)($movement['component_id'] ?? 0) === $componentId
-                && strtoupper((string)($movement['movement_type'] ?? '')) === 'PRODUCTION_IN') {
-                $mainOutputMovement = $movement;
-                break;
-            }
-        }
-
-        if ($mainOutputMovement) {
-            $divisionNullSafe = $divisionId === null ? 'NULL' : (string)$divisionId;
-            $this->db->select('movement_no, movement_date, movement_type')
-                ->from('inv_component_movement_log')
-                ->where('location_type', $locationType)
-                ->where('division_id <=> ' . $divisionNullSafe, null, false)
-                ->where('component_id', (int)$mainOutputMovement['component_id'])
-                ->where('uom_id', (int)$mainOutputMovement['uom_id'])
-                ->where('qty_out >', 0)
-                ->order_by('movement_date', 'ASC')
-                ->order_by('id', 'ASC')
-                ->limit(1);
-            $this->apply_component_movement_after_anchor((string)($mainOutputMovement['movement_date'] ?? ($header['batch_date'] ?? '')), (int)($mainOutputMovement['id'] ?? 0));
-            $nextOut = $this->db->get()->row_array();
-            if ($nextOut) {
-                return [
-                    'ok' => false,
-                    'message' => 'Batch tidak bisa di-void karena output component sudah terpakai pada movement ' . (string)($nextOut['movement_no'] ?? '-') . ' (' . (string)($nextOut['movement_date'] ?? '-') . ').',
-                ];
-            }
-        }
-
-        if ($this->db->table_exists('inv_component_batch_input')) {
-            $divisionNullSafe = $divisionId === null ? 'NULL' : (string)$divisionId;
-            $this->db->select('b.batch_no, b.batch_date')
-                ->from('inv_component_batch_input i')
-                ->join('inv_component_batch b', 'b.id = i.batch_id', 'inner')
-                ->where('b.id <>', $headerId)
-                ->where('b.status', 'POSTED')
-                ->where('i.source_kind', 'COMPONENT')
-                ->where('i.component_id', $componentId)
-                ->where('b.location_type', $locationType)
-                ->where('b.division_id <=> ' . $divisionNullSafe, null, false);
-            if ($postedAt !== '') {
-                $this->db->where('b.posted_at >=', $postedAt);
-            } else {
-                $this->db->where('b.batch_date >=', (string)($header['batch_date'] ?? date('Y-m-d')));
-            }
-            $used = $this->db->order_by('b.id', 'ASC')->limit(1)->get()->row_array();
-            if ($used) {
-                return [
-                    'ok' => false,
-                    'message' => 'Batch tidak bisa di-void karena component output sudah dipakai di batch ' . (string)($used['batch_no'] ?? '-') . ' tanggal ' . (string)($used['batch_date'] ?? '-') . '.',
-                ];
-            }
-        }
-
+        // FIFO issues are the source of truth: later movement or batch-input rows
+        // can be fulfilled by older lots and must not block this batch's void.
         if ($this->db->table_exists('inv_component_lot') && $this->db->table_exists('inv_component_lot_issue_log') && $this->db->table_exists('inv_component_lot_issue_line')) {
             $lotIssue = $this->db->select('il.issue_no, il.issue_date')
                 ->from('inv_component_lot l')
@@ -7306,7 +7255,18 @@ class Production_model extends CI_Model
             }
         }
         if ($payload['component_code'] === '') {
-            $payload['component_code'] = strtoupper(substr(preg_replace('/[^A-Z0-9]+/', '', $payload['component_name']), 0, 20));
+            if ($id > 0 && $existing) {
+                $currentCode = $this->db->select('component_code')
+                    ->from('mst_component')
+                    ->where('id', $id)
+                    ->limit(1)
+                    ->get()
+                    ->row_array();
+                $payload['component_code'] = strtoupper(trim((string)($currentCode['component_code'] ?? '')));
+            }
+            if ($payload['component_code'] === '') {
+                $payload['component_code'] = $this->generate_unique_component_code($payload['component_name']);
+            }
         }
 
         $oldDbDebug = $this->db->db_debug;
@@ -7316,19 +7276,42 @@ class Production_model extends CI_Model
                 $this->db->where('id', $id)->update('mst_component', $payload);
                 $err = $this->db->error();
                 if (!empty($err['code'])) {
-                    return ['ok' => false, 'message' => 'Gagal update component: ' . (string)$err['message']];
+                    return ['ok' => false, 'message' => $this->component_master_save_error('update', $err)];
                 }
                 return ['ok' => $this->db->affected_rows() >= 0, 'id' => $id];
             }
             $this->db->insert('mst_component', $payload);
             $err = $this->db->error();
             if (!empty($err['code'])) {
-                return ['ok' => false, 'message' => 'Gagal simpan component: ' . (string)$err['message']];
+                return ['ok' => false, 'message' => $this->component_master_save_error('simpan', $err)];
             }
             return ['ok' => $this->db->affected_rows() > 0, 'id' => (int)$this->db->insert_id()];
         } finally {
             $this->db->db_debug = $oldDbDebug;
         }
+    }
+
+    private function generate_unique_component_code(string $name): string
+    {
+        $stem = strtoupper(substr(preg_replace('/[^A-Z0-9]+/i', '', $name), 0, 14));
+        if ($stem === '') {
+            $stem = 'COMPONENT';
+        }
+        $candidate = $stem;
+        $suffix = 1;
+        while ($this->db->from('mst_component')->where('component_code', $candidate)->count_all_results() > 0) {
+            $tail = '-' . $suffix++;
+            $candidate = substr($stem, 0, 20 - strlen($tail)) . $tail;
+        }
+        return $candidate;
+    }
+
+    private function component_master_save_error(string $action, array $error): string
+    {
+        if ((int)($error['code'] ?? 0) === 1062) {
+            return 'Kode component bentrok dengan data lain. Silakan coba simpan kembali; kode otomatis akan dibuat unik.';
+        }
+        return 'Gagal ' . $action . ' component: ' . (string)($error['message'] ?? 'kesalahan database.');
     }
 
     public function list_components_for_mapping(int $limit = 1000): array

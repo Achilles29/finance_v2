@@ -1048,7 +1048,30 @@ class Master extends MY_Controller
                 $this->db->set('is_default', 0)->update('att_location');
             }
         }
-        $insertId = $this->Master_model->insert($cfg['table'], $payload);
+        $dbDebugBeforeInsert = (bool)$this->db->db_debug;
+        $this->db->db_debug = false;
+        try {
+            $insertId = $this->Master_model->insert($cfg['table'], $payload);
+            $insertError = $insertId > 0 ? [] : $this->db->error();
+        } finally {
+            $this->db->db_debug = $dbDebugBeforeInsert;
+        }
+        if ($insertId <= 0) {
+            $this->db->trans_rollback();
+            $errorCode = (int)($insertError['code'] ?? 0);
+            $errorMessage = strtolower((string)($insertError['message'] ?? ''));
+            $duplicateKey = $errorCode === 1062 || strpos($errorMessage, 'duplicate entry') !== false;
+            if ($duplicateKey && $entity === 'component') {
+                $message = 'Kode component sudah dipakai. Gunakan kode lain atau kosongkan Kode agar dibuat otomatis.';
+            } elseif ($duplicateKey) {
+                $message = 'Data gagal disimpan karena ada nilai unik yang sudah dipakai. Periksa kembali kode atau field unik.';
+            } else {
+                $message = 'Data gagal disimpan. Periksa kembali isian dan coba lagi.';
+            }
+            $this->session->set_flashdata('error', $message);
+            redirect('master/' . $entity . '/create');
+            return;
+        }
         if ($entity === 'org-employee') {
             $this->syncEmployeeLoginAccount($insertId, $payload);
             $this->syncEmployeeAccessRoles($insertId);
@@ -1928,12 +1951,11 @@ class Master extends MY_Controller
         $codeInput = (string)$cfg['code_input'];
         $sourceInput = (string)$cfg['auto_code_source'];
         $existingCode = trim((string)$this->input->post($codeInput, true));
-        if ($existingCode !== '') {
-            return;
-        }
-
         $nameValue = trim((string)$this->input->post($sourceInput, true));
         if ($nameValue === '') {
+            return;
+        }
+        if ($existingCode !== '' && !$this->Master_model->is_auto_code_candidate($existingCode, $nameValue)) {
             return;
         }
 

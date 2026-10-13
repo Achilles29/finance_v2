@@ -191,9 +191,21 @@ foreach (['create' => 'create', 'edit' => 'edit'] as $action => $permission) {
 
 $store = mm_method($source, 'store');
 $update = mm_method($source, 'update');
+$autoCode = mm_method($source, 'autofillCodeFromName');
+mm_check(
+    mm_ordered($autoCode, ['$this->input->post($sourceInput', 'is_auto_code_candidate($existingCode, $nameValue)', 'generate_unique_code(', '$_POST[$codeInput] = $generated']),
+    'server regenerates browser-filled initials through the unique-code generator'
+);
 mm_check(
     mm_ordered($store, ['redirect_contract_operational_if_needed', 'entityConfig(', 'requireMasterPermission(', 'requireMasterMutationRequest()', 'autofillCodeFromName(', 'applyValidation(', 'collectPayload(', 'handleProductPhotoUpload(', 'Master_model->insert(']),
     'store guards POST/token before validation, payload, upload, and insert'
+);
+mm_check(
+    strpos($store, '$this->db->db_debug = false') !== false
+        && strpos($store, '$insertError = $insertId > 0 ? [] : $this->db->error()') !== false
+        && strpos($store, '$this->db->trans_rollback()') !== false
+        && strpos($store, "Kode component sudah dipakai.") !== false,
+    'store converts duplicate component-code insert failures into a safe form message and rolls back'
 );
 mm_check(
     mm_ordered($update, ['redirect_contract_operational_if_needed', 'entityConfig(', 'requireMasterPermission(', 'requireMasterMutationRequest()', 'Master_model->get_by_id(', 'autofillCodeFromName(', 'applyValidation(', 'collectPayload(', 'handleProductPhotoUpload(', 'Master_model->update(']),

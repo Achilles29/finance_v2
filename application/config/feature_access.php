@@ -4,6 +4,12 @@
 return [
     'contract' => 'FINANCE_FEATURE_BOUNDARY_V1',
     'groups' => [
+        'shrinkage' => [
+            'INVENTORY_WAREHOUSE COMPONENT_PRODUCTION' => 'index',
+        ],
+        'upsell' => [
+            'SALES_REPORTING INVENTORY_WAREHOUSE' => 'index save',
+        ],
         'application_update' => [
             '' => 'index confirm',
         ],
@@ -50,7 +56,7 @@ return [
             'FINANCE_ADVANCED' => 'index save lookup evidence_upload evidence_download',
         ],
         'finance_reports' => [
-            'FINANCE_ADVANCED' => 'cash_reconciliation cash_reconciliation_line_save cash_reconciliation_line_post cash_reconciliation_round_create revenue_reconciliation revenue_reconciliation_line_save revenue_reconciliation_line_post revenue_reconciliation_round_create cash_vault_daily cash_position financial_estimation bank_daily_recap daily_overview targets target_realize_bulk target_detail target_store target_generate_daily_range target_realize target_update target_lines_save',
+            'FINANCE_ADVANCED' => 'cash_reconciliation cash_reconciliation_line_save cash_reconciliation_line_post cash_reconciliation_round_create revenue_reconciliation revenue_reconciliation_line_save revenue_reconciliation_line_post revenue_reconciliation_round_create mutation_reconciliation mutation_reconciliation_save cash_vault_daily cash_position financial_estimation bank_daily_recap daily_overview targets target_realize_bulk target_detail target_store target_generate_daily_range target_realize target_update target_lines_save',
             'PERIOD_AUDIT' => 'period_close period_close_detail period_close_store period_close_process period_close_reopen',
         ],
         'hr_contract_verify' => [
@@ -81,7 +87,16 @@ return [
             'INVENTORY_RECON' => 'adjustment recon recon_quick_adjust opname_monthly',
         ],
         'landing_page' => [
-            'ONLINE_ORDER' => 'index config_update menu_store menu_update menu_delete menu_toggle menu_reorder gallery_store gallery_update gallery_delete gallery_toggle gallery_reorder embed_store embed_update embed_delete embed_toggle links_store links_update links_delete links_toggle links_reorder',
+            'ONLINE_ORDER' => 'index config_update menu_store menu_update menu_delete menu_toggle menu_reorder roastery_categories_update rajaongkir_save rajaongkir_search gallery_store gallery_update gallery_delete gallery_toggle gallery_reorder embed_store embed_update embed_delete embed_toggle links_store links_update links_delete links_toggle links_reorder',
+        ],
+        'website_analytics' => [
+            'ONLINE_ORDER' => 'index',
+        ],
+        'online_shop' => [
+            'ONLINE_ORDER' => 'index data detail update',
+        ],
+        'roastery_activity' => [
+            'ONLINE_ORDER' => 'record',
         ],
         'license' => [
             '' => 'index',
@@ -104,6 +119,9 @@ return [
         ],
         'menu_book' => [
             'POS_WEB' => 'index page food beverage flipbook',
+        ],
+        'menu_book_studio' => [
+            'POS_WEB' => 'index save delete preview pdf',
         ],
         'my' => [
             'ATTENDANCE PAYROLL' => 'index profile',
@@ -146,7 +164,7 @@ return [
             'COMPONENT_PRODUCTION' => 'component_stock component_stock_data component_movements component_movements_data component_daily component_daily_data component_monthly component_reconcile component_reconcile_audit component_reconcile_repair component_reconcile_repair_all component_lot_repair component_lot_sync_to_stock component_movement_log_fix_to_stock component_lot_sync_all component_lot_only_adjust component_lots component_lot_usage component_openings component_opening_export_template component_opening_export_existing component_opening_import component_opening_save component_opening_post component_opening_detail component_opening_delete component_opening_void component_opening_reopen component_opening_generate_monthly component_adjustments component_adjustment_save component_stock_snapshot component_adjustment_post component_adjustment_step_up_verify component_adjustment_void component_adjustment_void_step_up_verify component_adjustment_delete component_batches component_batch_save component_batch_preview component_batch_post component_batch_step_up_verify component_batch_status component_batch_delete component_batch_void component_batch_void_step_up_verify component_batch_usage component_batch_usage_page component_picker_search component_categories component_category_save component_category_toggle component_category_quick_map component_masters component_masters_data component_master_save component_master_toggle component_master_usage component_formulas component_formulas_data component_formula_detail component_formula_source_search component_formula_show component_formula_edit component_formula_save component_formula_save_bulk component_formula_restore_step_up_verify component_formula_restore component_formula_delete component_cost_variables component_cost_variable_save component_daily_recon component_daily_recon_data component_daily_recon_step_up_verify component_daily_recon_save component_daily_recon_adjust component_daily_recon_confirm component_opname component_opening_monthly',
         ],
         'purchase' => [
-            'PROCUREMENT' => 'index order_detail order_log_index report_index report_detail_index report_detail_data rebuild_impact_index rebuild_impact_run reclassify_profile_domain_index reclassify_profile_domain_run order_create order_edit order_stock_preview vendor_quick_store receipt_index receipt_po_lines receipt_store catalog_search catalog_sync_core setup_sync_core setup_sync_core_all order_store order_status_update order_update payment_apply item_price_history item_price_history_item_search item_price_history_data',
+            'PROCUREMENT' => 'index order_detail order_log_index report_index report_detail_index report_detail_data rebuild_impact_index rebuild_impact_run reclassify_profile_domain_index reclassify_profile_domain_run order_create order_edit order_stock_preview vendor_quick_store receipt_index receipt_po_lines receipt_store catalog_search catalog_sync_core setup_sync_core setup_sync_core_all order_store order_status_update order_update payment_apply item_price_history item_price_history_item_search item_price_history_data price_monitor_index purchase_database_index purchase_database_offers purchase_database_history purchase_database_eligibility_update purchase_database_offer_store purchase_database_offer_delete purchase_database_spreadsheet_settings purchase_database_spreadsheet_discover purchase_database_spreadsheet_save purchase_database_spreadsheet_sync',
             'INVENTORY_RECON' => 'repair_inventory_opening_history_cli stock_adjustment_index stock_adjustment_warehouse_index stock_adjustment_division_index stock_adjustment_item_search stock_adjustment_store stock_adjustment_post stock_adjustment_delete stock_adjustment_void stock_adjustment_step_up_verify stock_opname_generate stock_division_reconcile_index stock_division_reconcile_audit stock_division_reconcile_repair stock_division_reconcile_lot_repair stock_division_reconcile_lot_profile_sync stock_division_reconcile_lot_repair_all stock_division_reconcile_lot_only_adjust stock_division_reconcile_log_repair stock_division_reconcile_gap_repair_all stock_division_reconcile_repair_material_id stock_division_reconcile_profile_repair stock_division_reconcile_profile_merge fifo_audit_index lot_audit_index warehouse_lot_audit_index division_lot_audit_index material_lot_usage stock_warehouse_opname_monthly stock_division_opname_monthly',
             'BUSINESS_PROFILE' => 'account_index',
             'FINANCE_ADVANCED' => 'finance_mutation_index finance_mutation_classify finance_mutation_store',
@@ -235,6 +253,8 @@ return [
         'variable-cost-default' => 'HPP_CONTROL',
     ],
     'pages' => [
+        'upsell' => 'index',
+        'shrinkage' => 'index',
         'activity_audit' => 'index',
         'assets' => 'index store edit update delete detail group group_quantity lock_bulk lock_asset changes change_create change_store change_detail damage_index damage_create damage damage_store damage_edit damage_update damage_delete labels recon recon_generate recon_detail recon_save recon_post recon_cancel depreciation depreciation_generate depreciation_post depreciation_cancel',
         'attendance' => 'matrix matrix_detail settings daily logs schedules schedules_v2 schedule_store schedule_update schedule_delete schedule_bulk_store pending_requests overtime_entries overtime_entry_store overtime_entry_update overtime_entry_delete pending_request_action pending_request_bulk_action anomalies master_health estimate estimate_detail meal_calendar ph_assignments ph_assignment_save ph_assignment_delete ph_ledger ph_ledger_store ph_ledger_update ph_ledger_delete ph_ledger_sync_grants ph_recap',
@@ -249,7 +269,7 @@ return [
         'procurement_reports' => 'sr materials',
         'finance_insights' => 'index',
         'grabfood_stock' => 'index save_store save_mapping deactivate_mapping import_snapshot',
-        'finance_reports' => 'cash_reconciliation revenue_reconciliation cash_vault_daily cash_position financial_estimation bank_daily_recap daily_overview period_close period_close_detail period_close_store period_close_process period_close_reopen targets target_realize_bulk target_detail target_store target_generate_daily_range target_realize target_update target_lines_save',
+        'finance_reports' => 'cash_reconciliation revenue_reconciliation mutation_reconciliation cash_vault_daily cash_position financial_estimation bank_daily_recap daily_overview period_close period_close_detail period_close_store period_close_process period_close_reopen targets target_realize_bulk target_detail target_store target_generate_daily_range target_realize target_update target_lines_save',
         'hr_contracts' => 'index templates template_edit template_delete generate view create_draft generate_contract approve sign transition',
         'inventory' => 'index fifo_audit lot_audit',
         'inventory_control' => 'deficits deficit_detail deficit_write_off periods health integrity_audit value_reconciliation value_reconciliation_post value_reconciliation_void period_detail period_open period_close period_cutoff_post period_reopen',
@@ -262,13 +282,14 @@ return [
         'master' => 'index create edit detail',
         'master_relation' => 'product_recipe_hub product_availability component_formula_hub product_recipe product_hpp_stock product_recipe_bulk_edit product_recipe_bulk_save product_recipe_create product_recipe_store product_recipe_edit product_recipe_update product_recipe_delete component_formula component_formula_create product_extra product_extra_hub extra_workspace extra_group_hub extra_group_products extra_group_products_save extra_item_group_hub extra_item_groups extra_item_groups_save product_extra_create product_extra_store product_extra_delete product_bundle_hub product_bundle product_bundle_create product_bundle_store product_bundle_edit product_bundle_update product_bundle_toggle',
         'menu_book' => 'index page food beverage flipbook',
+        'menu_book_studio' => 'index',
         'notification_center' => 'index save',
         'my' => 'index attendance attendance_mark profile profile_contract_sign schedule payroll leave_requests leave_request_cancel meal_ledger overtime ph_ledger manual_adjustments cash_advance bonus bonus_daily_detail bonus_peer_submit',
         'payroll' => 'preview_thp manual_adjustments manual_adjustment_store manual_adjustment_update manual_adjustment_delete meal_disbursements meal_disbursement_generate meal_disbursement_mark_paid meal_disbursement_void salary_disbursements payroll_periods payroll_period_void payroll_period_delete payroll_period_generate salary_disbursement_generate salary_disbursement_mark_paid salary_disbursement_void salary_disbursement_delete cash_advances cash_advance_store cash_advance_update cash_advance_pay_installment cash_advance_void cash_advance_delete bonus bonus_daily_detail bonus_pool_generate bonus_auto_penalty_sync bonus_pool_approve bonus_pool_void bonus_pool_delete bonus_pool_bulk_delete bonus_monthly_detail bonus_service_metric_generate bonus_service_metric_generate_month bonus_monthly_summary_generate bonus_config_save bonus_config_delete bonus_rule_save bonus_rule_delete bonus_weight_save bonus_weight_delete bonus_penalty_type_save bonus_penalty_type_delete bonus_penalty_event_save bonus_penalty_event_void bonus_peer_moderate',
         'pos' => 'members payment_methods stock_commit_audit deposits self_order reservations self_order_settings self_order_tables self_order_orders online_food online_food_orders online_food_settings online_food_locations sales_channels outlets_terminals printers printer_templates printer_profiles printer_devices printer_workspace_legacy printer_settings printer_connections printer_general printer_layouts printer_layout_editor printer_rules customer_reviews printer_preview_live printer_monitor printer_guide_config printer_template_create printer_template_edit printer_template_preview printer_preview printer_guide order_draft order_paid cashier daily_recon_settings daily_recon_settings_save order_monitor stock_live availability_queue availability_queue_process availability_queue_retry report_sales report_cost_control report_sales_detail report_sales_extra report_sales_audit report_sales_transaction report_payments report_daily_sales report_payment_detail report_payment_methods report_payment_accounts report_refunds report_refund_detail report_voids report_cashier_close report_cashier_close_detail report_void_detail online_food_pricing',
         'procurement' => 'workbench division_requests purchasing_desk store_requests store_request_create store_request_edit store_request_detail division_po_sr division_po_sr_create division_po_sr_edit division_po_sr_detail division_po_sr_action',
         'production' => 'component_stock component_movements component_daily component_monthly component_reconcile component_lots component_lot_usage component_openings component_opening_import component_opening_detail component_adjustments component_batches component_batch_usage_page component_categories component_masters component_master_usage component_formulas component_formula_show component_formula_edit component_cost_variables component_daily_recon component_opname component_opening_monthly',
-        'purchase' => 'index order_detail order_log_index report_index report_detail_index rebuild_impact_index reclassify_profile_domain_index order_create order_edit account_index finance_mutation_index stock_warehouse_index stock_opening_index stock_opening_warehouse_index stock_opening_warehouse_generated stock_opening_division_index stock_opening_division_generated stock_opening_division_export_template stock_opening_division_import stock_adjustment_index stock_adjustment_warehouse_index stock_adjustment_division_index stock_transfer_division_index stock_opname_generate stock_warehouse_daily_index stock_warehouse_movement_index stock_division_index stock_division_movement_index stock_division_daily_index stock_division_reconcile_index inventory_warehouse_daily_index inventory_material_daily_index fifo_audit_index division_lot_audit_index material_lot_usage receipt_index item_price_history stock_warehouse_opname_monthly stock_division_opname_monthly',
+        'purchase' => 'index order_detail order_log_index report_index report_detail_index rebuild_impact_index reclassify_profile_domain_index order_create order_edit account_index finance_mutation_index stock_warehouse_index stock_opening_index stock_warehouse_opname_monthly stock_division_opname_monthly stock_opening_warehouse_index stock_opening_warehouse_generated stock_opening_division_index stock_opening_division_generated stock_opening_division_export_template stock_opening_division_import stock_adjustment_index stock_adjustment_warehouse_index stock_adjustment_division_index stock_transfer_division_index stock_opname_generate stock_warehouse_daily_index stock_warehouse_movement_index stock_division_index stock_division_movement_index stock_division_daily_index stock_division_reconcile_index inventory_warehouse_daily_index inventory_material_daily_index fifo_audit_index division_lot_audit_index material_lot_usage receipt_index item_price_history price_monitor_index purchase_database_index purchase_database_offers purchase_database_history purchase_database_eligibility_update purchase_database_offer_store purchase_database_offer_delete purchase_database_spreadsheet_settings purchase_database_spreadsheet_discover purchase_database_spreadsheet_save purchase_database_spreadsheet_sync',
         'roast_integrations' => 'index',
         'roastery' => 'packaging_labels packaging_label_save packaging_label_template_save packaging_label_template_delete packaging_label_duplicate packaging_label_print packaging_label_delete packaging_label_activate',
         'roles' => 'index create store edit update delete matrix save_matrix users save_users matrix_groups',

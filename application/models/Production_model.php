@@ -7173,6 +7173,7 @@ class Production_model extends CI_Model
             'operational_division_id' => (int)($data['operational_division_id'] ?? 0),
             'component_category_id' => (int)($data['component_category_id'] ?? 0),
             'uom_id' => (int)($data['uom_id'] ?? 0),
+            'min_stock' => round((float)($data['min_stock'] ?? 0), 4),
             'hpp_standard' => round((float)($data['hpp_standard'] ?? 0), 6),
             'yield_percent' => round((float)($data['yield_percent'] ?? 100), 2),
             'std_batch_qty' => round((float)($data['std_batch_qty'] ?? 1), 4),
@@ -7188,6 +7189,11 @@ class Production_model extends CI_Model
         }
         if ($this->db->field_exists('yield_qty', 'mst_component')) {
             $payload['yield_qty'] = (float)($data['std_batch_qty'] ?? $data['yield_qty'] ?? 1);
+        }
+        if (!$this->db->field_exists('min_stock', 'mst_component')) {
+            unset($payload['min_stock']);
+        } elseif ($payload['min_stock'] < 0) {
+            return ['ok' => false, 'message' => 'Stok minimum tidak boleh negatif.'];
         }
         if (!$this->db->field_exists('process_loss_percent', 'mst_component')) {
             unset($payload['process_loss_percent']);

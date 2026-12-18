@@ -11,6 +11,7 @@ declare(strict_types=1);
  */
 
 defined('BASEPATH') || define('BASEPATH', __DIR__);
+defined('APPPATH') || define('APPPATH', dirname(__DIR__, 2) . '/application/');
 
 const WA_GROUP_COMMAND_SMOKE_TOKEN = 'synthetic-group-command-token';
 const WA_GROUP_COMMAND_SMOKE_HEADER = 'X-Finance-Group-Command-Token';
@@ -128,6 +129,7 @@ final class WhatsappGroupCommandSmokeDb
                 'group_jid' => 'synthetic-active-group@g.us',
                 'group_name' => 'Synthetic Active Group',
                 'is_active' => 1,
+                'allow_commands' => 1,
             ];
         }
         if ($this->table === 'fin_account_mutation_log l') {

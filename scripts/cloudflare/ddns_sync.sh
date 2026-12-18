@@ -192,11 +192,10 @@ if [ "${1:-}" = "--force" ]; then
 fi
 
 if [ "$FORCE_RUN" -eq 0 ] && [ -n "$LAST_IP" ] && [ "$CURRENT_IP" = "$LAST_IP" ]; then
-  log "[INFO] IPv4 publik belum berubah (${CURRENT_IP})."
-  exit 0
+  log "[INFO] IPv4 publik tetap (${CURRENT_IP}); verifikasi record Cloudflare."
+else
+  log "[INFO] IPv4 publik: ${LAST_IP:-<kosong>} -> ${CURRENT_IP}"
 fi
-
-log "[INFO] IPv4 publik: ${LAST_IP:-<kosong>} -> ${CURRENT_IP}"
 
 page=1
 total_pages=1

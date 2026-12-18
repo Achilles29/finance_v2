@@ -5,7 +5,6 @@ $links = [
     ['key' => 'point-rule', 'label' => 'Poin', 'url' => site_url('loyalty/point-rules')],
     ['key' => 'stamp-campaign', 'label' => 'Stamp', 'url' => site_url('loyalty/stamp-campaigns')],
     ['key' => 'voucher-issue', 'label' => 'Voucher', 'url' => site_url('loyalty/vouchers')],
-    ['key' => 'gowes', 'label' => 'GOWES VOL9', 'url' => site_url('loyalty/gowes-participants')],
     ['key' => 'voucher-usage', 'label' => 'Pemakaian Voucher', 'url' => site_url('loyalty/voucher-usages')],
     ['key' => 'voucher-campaign', 'label' => 'Promo Voucher', 'url' => site_url('loyalty/voucher-campaigns')],
     ['key' => 'redeem', 'label' => 'Redeem', 'url' => site_url('loyalty/redeem')],

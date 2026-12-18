@@ -3276,6 +3276,7 @@ public function self_order_tables_print()
                 'classification_name' => (string)($row['classification_name'] ?? ''),
                 'product_category_name' => (string)($row['product_category_name'] ?? ''),
                 'selling_price' => (float)($row['selling_price'] ?? 0),
+                'min_stock' => max(0.0, (float)($row['min_stock'] ?? 0)),
                 'cache' => [
                     'status' => (string)($row['cache_availability_status'] ?? ''),
                     'qty' => (float)($row['cache_estimated_available_qty'] ?? 0),
@@ -3289,6 +3290,10 @@ public function self_order_tables_print()
                 'live' => ($live['ok'] ?? false) ? [
                     'status' => (string)($live['availability_status'] ?? ''),
                     'qty' => (float)($live['estimated_available_qty'] ?? 0),
+                    'min_stock' => max(0.0, (float)($row['min_stock'] ?? 0)),
+                    'stock_level_status' => (float)($live['estimated_available_qty'] ?? 0) <= 0.0001
+                        ? 'OUT'
+                        : ((float)($row['min_stock'] ?? 0) > 0 && (float)($live['estimated_available_qty'] ?? 0) <= (float)($row['min_stock'] ?? 0) ? 'CRITICAL' : 'NORMAL'),
                     'bottleneck' => (string)($live['bottleneck_name_snapshot'] ?? ''),
                     'hpp' => (float)($live['hpp_live_snapshot'] ?? 0),
                     'override_allowed' => (int)($live['override_allowed'] ?? 0),
@@ -5064,6 +5069,7 @@ public function self_order_tables_print()
             'margin_audit' => $this->Pos_report_model->order_margin_audit((int)$id),
             'payment_method_options' => $this->Pos_model->deposit_payment_method_options(),
             'can_edit_payment_method' => $this->can_edit_sales_transaction_payment(),
+            'pos_transaction_csrf_token' => $this->pos_transaction_csrf(),
         ]);
     }
 
@@ -5110,8 +5116,22 @@ public function self_order_tables_print()
             return;
         }
 
-        $paymentMethodId = (int)$this->input->post('payment_method_id', true);
-        $result = $this->Pos_model->update_payment_line_method((int)$id, $paymentMethodId, $this->current_actor_employee_id());
+        if (!$this->require_pos_transaction_csrf()) return;
+        $splitJson = $this->input->post('payment_lines');
+        if ($splitJson !== null) {
+            $rows = is_string($splitJson) ? json_decode($splitJson, true) : null;
+            if (!is_array($rows) || !array_is_list($rows) || count($rows) < 1 || count($rows) > 10) {
+                $this->json_error('Isi 1 sampai 10 metode pembayaran yang valid.', 422);
+                return;
+            }
+            $result = $this->Pos_model->split_paid_payment_line((int)$id, $rows, [
+                'amount' => $this->input->post('expected_amount', true),
+                'payment_method_id' => $this->input->post('expected_method_id', true),
+            ], $this->current_actor_employee_id(), $this->current_actor_user_id());
+        } else {
+            $paymentMethodId = (int)$this->input->post('payment_method_id', true);
+            $result = $this->Pos_model->update_payment_line_method((int)$id, $paymentMethodId, $this->current_actor_employee_id());
+        }
         if (!($result['ok'] ?? false)) {
             $statusCode = max(400, (int)($result['status_code'] ?? 422));
             $this->json_error((string)($result['message'] ?? 'Gagal memperbarui metode pembayaran.'), $statusCode);
@@ -5121,6 +5141,7 @@ public function self_order_tables_print()
         $this->json_ok([
             'message' => (string)($result['message'] ?? 'Metode pembayaran berhasil diperbarui.'),
             'line' => (array)($result['line'] ?? []),
+            'lines' => (array)($result['lines'] ?? []),
         ]);
     }
 

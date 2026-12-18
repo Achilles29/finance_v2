@@ -870,7 +870,7 @@ document.addEventListener('DOMContentLoaded', function () {
 		try {
 			const response = await fetch('<?php echo site_url('pos/reports/sales/payment-line/update'); ?>/' + paymentLineId, {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+				headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'X-Pos-Transaction-CSRF': <?php echo json_encode((string)($pos_transaction_csrf_token ?? '')); ?> },
 				body: new URLSearchParams({ payment_method_id: String(paymentMethodId) }).toString()
 			});
 			const result = await response.json();

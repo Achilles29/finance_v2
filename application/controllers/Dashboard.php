@@ -33,9 +33,15 @@ class Dashboard extends MY_Controller
         $salesOverview = $this->dashboard_pos_sales_overview($filters);
         $chartFilters = $this->dashboard_chart_filters();
         $activeDeficitRows = $this->dashboard_active_deficit_rows();
+        $upsell=null;
+        if ($this->can('pos.upsell.index','view') && $features->all(['SALES_REPORTING','INVENTORY_WAREHOUSE'])) {
+            $this->load->model('Upsell_model');
+            $upsell=$this->Upsell_model->analyse($this->active_division_id());
+        }
         $data = [
             'title'       => 'Dashboard',
             'active_menu' => 'dashboard',
+            'upsell_analysis' => $upsell,
             'filters' => $filters,
             'kpi' => $this->dashboard_kpi($filters, $stockCards, $salesOverview),
             'trend' => $this->dashboard_trend_series($chartFilters),
@@ -43,7 +49,7 @@ class Dashboard extends MY_Controller
             'pos_status_rows' => $this->dashboard_pos_status_rows($filters),
             'pos_scope_rows' => $this->dashboard_pos_scope_rows($filters),
             'stock_breakdown' => $this->dashboard_stock_breakdown(),
-            'component_production_suggestions' => $this->dashboard_component_production_suggestions(8),
+            'component_production_suggestions' => $this->dashboard_component_production_suggestions(250),
             'stock_product_live' => $this->dashboard_stock_product_live(),
             'stagnant_lot_analysis' => $this->dashboard_stagnant_lot_analysis(),
             'reconcile_mismatch' => $this->dashboard_reconcile_mismatch_summary(),
@@ -423,12 +429,9 @@ class Dashboard extends MY_Controller
      * Membaca peluang produksi dari stok bulan aktif saja. Analisa tidak
      * membuat batch, tidak memindahkan stok, dan tidak mengubah lot.
      *
-     * Sebuah component masuk daftar bila:
-     * - BASE/PREPARE masih kosong atau di bawah stok minimumnya; dan
-     * - setidaknya ada satu bahan resep yang cukup untuk minimal dua batch.
-     *
-     * Dengan begitu daftar ini menyorot bahan yang berpotensi menumpuk, tanpa
-     * menyimpulkan component siap diproses sebelum seluruh bahan dicek.
+     * Production advice requires at least one available recipe material batch.
+     * Purchase advice also covers valid critical formulas with no material in
+     * stock, so their shortages remain visible instead of disappearing.
      */
     private function dashboard_component_production_suggestions(int $limit = 8, ?int $requestedDivisionId = null): array
     {
@@ -448,6 +451,7 @@ class Dashboard extends MY_Controller
             ],
             'division_options' => [],
             'total_rows' => 0,
+            'purchase_rows' => [],
             'rows' => [],
         ];
 
@@ -525,7 +529,62 @@ class Dashboard extends MY_Controller
             }
         }
 
+        // Product targets contribute demand to their recipe components. Collapse
+        // outlet cache rows per product before summing so one product is not
+        // counted more than once when several outlets share division stock.
         $divisionCodeMap = [];
+        $productComponentDemand = [];
+        if ($this->dashboard_table_ready('mst_product_recipe') && $this->dashboard_table_ready('mst_product') && $this->dashboard_table_ready('pos_product_availability_cache')) {
+            $productDemandRows = $this->dashboard_safe_query("SELECT DISTINCT p.id AS product_id, p.product_name, p.min_stock,
+                    p.default_operational_division_id AS division_id, cache.outlet_id
+                FROM mst_product p
+                INNER JOIN pos_product_availability_cache cache ON cache.product_id = p.id
+                WHERE p.is_active = 1 AND p.min_stock > 0
+                  AND EXISTS (SELECT 1 FROM mst_product_recipe r WHERE r.product_id = p.id AND UPPER(r.line_type) = 'COMPONENT')
+                ORDER BY p.id, cache.outlet_id");
+            if ($productDemandRows) {
+                $this->load->library('PosAvailabilityRebuildService', null, 'posavailabilityrebuildservice');
+                $outletDemand = [];
+                $productNamesByKey = [];
+                foreach ($productDemandRows->result_array() as $productRow) {
+                    $productId = (int)($productRow['product_id'] ?? 0);
+                    $outletId = (int)($productRow['outlet_id'] ?? 0);
+                    if ($productId <= 0 || $outletId <= 0) continue;
+                    $live = $this->posavailabilityrebuildservice->resolve_live_availability($outletId, $productId, ['trigger_context' => 'DASHBOARD_PURCHASE_SUGGESTION']);
+                    if (empty($live['ok'])) continue;
+                    $missingUnits = max(0.0, (float)$productRow['min_stock'] - (float)($live['estimated_available_qty'] ?? 0));
+                    if ($missingUnits <= 0.0001) continue;
+                    foreach ((array)($live['lines'] ?? []) as $line) {
+                        if (strtoupper((string)($line['line_type'] ?? '')) !== 'COMPONENT') continue;
+                        $componentId = (int)($line['component_id'] ?? 0);
+                        $sourceDivisionId = (int)($line['division_id'] ?? 0) ?: (int)($productRow['division_id'] ?? 0);
+                        $perProductQty = max(0.0, (float)($line['required_qty_per_unit'] ?? 0));
+                        if ($componentId <= 0 || $sourceDivisionId <= 0 || $perProductQty <= 0) continue;
+                        if (!isset($divisionCodeMap[$sourceDivisionId])) {
+                            $divisionRow = $this->db->select('code')->from('mst_operational_division')->where('id', $sourceDivisionId)->limit(1)->get()->row_array();
+                            $divisionCodeMap[$sourceDivisionId] = strtoupper((string)($divisionRow['code'] ?? ''));
+                        }
+                        $locationType = $this->dashboard_component_suggestion_default_location((string)$divisionCodeMap[$sourceDivisionId]);
+                        if ($locationType === '') continue;
+                        $key = implode(':', [$productId, $componentId, $sourceDivisionId, $locationType]);
+                        $outletDemand[$outletId][$key] = ($outletDemand[$outletId][$key] ?? 0.0) + ($perProductQty * $missingUnits);
+                        $productNamesByKey[$key] = (string)$productRow['product_name'];
+                    }
+                }
+                $perProductDemand = [];
+                foreach ($outletDemand as $outletRows) {
+                    foreach ($outletRows as $key => $qty) {
+                        $perProductDemand[$key] = max((float)($perProductDemand[$key] ?? 0), (float)$qty);
+                    }
+                }
+                foreach ($perProductDemand as $key => $qty) {
+                    [, $componentId, $sourceDivisionId, $locationType] = explode(':', $key, 4);
+                    $demandKey = implode(':', [(int)$componentId, (int)$sourceDivisionId, strtoupper((string)$locationType)]);
+                    $productComponentDemand[$demandKey] = (float)($productComponentDemand[$demandKey] ?? 0) + (float)$qty;
+                }
+            }
+        }
+
         $candidateRows = [];
         $emptyComponentCount = 0;
         $criticalComponentCount = 0;
@@ -541,6 +600,14 @@ class Dashboard extends MY_Controller
             $defaultLocationType = $this->dashboard_component_suggestion_default_location($divisionCode);
             $stockByLocation = $componentStockMap[$componentId][$componentDivisionId] ?? [];
             $locationTypes = array_keys($stockByLocation);
+            $productDemandByLocation = [];
+            foreach ($productComponentDemand as $demandKey => $demandQty) {
+                [$demandComponentId, $demandDivisionId, $demandLocation] = explode(':', $demandKey, 3);
+                if ((int)$demandComponentId === $componentId && (int)$demandDivisionId === $componentDivisionId) {
+                    $productDemandByLocation[$demandLocation] = (float)$demandQty;
+                    $locationTypes[] = $demandLocation;
+                }
+            }
             if ($defaultLocationType !== '' && !array_key_exists($defaultLocationType, $stockByLocation)) {
                 $locationTypes[] = $defaultLocationType;
             }
@@ -551,14 +618,15 @@ class Dashboard extends MY_Controller
             $minimumStock = max(0.0, (float)($component['min_stock'] ?? 0));
             foreach (array_values(array_unique($locationTypes)) as $locationType) {
                 $currentQty = (float)($stockByLocation[$locationType] ?? 0);
-                if ($currentQty > $minimumStock + 0.0001) {
+                $productDemandQty = max(0.0, (float)($productDemandByLocation[$locationType] ?? 0));
+                if ($productDemandQty <= 0.0001 && $currentQty > $minimumStock + 0.0001) {
                     continue;
                 }
 
-                $stockState = $currentQty <= 0.0001 ? 'EMPTY' : 'CRITICAL';
+                $stockState = $currentQty <= 0.0001 ? 'EMPTY' : ($minimumStock > 0 && $currentQty <= $minimumStock + 0.0001 ? 'CRITICAL' : 'PRODUCT_DEMAND');
                 if ($stockState === 'EMPTY') {
                     $emptyComponentCount++;
-                } else {
+                } elseif ($stockState === 'CRITICAL') {
                     $criticalComponentCount++;
                 }
 
@@ -575,6 +643,7 @@ class Dashboard extends MY_Controller
                     'current_qty' => $currentQty,
                     'min_stock' => $minimumStock,
                     'yield_qty' => max(0.0, (float)($component['yield_qty'] ?? 0)),
+                    'product_demand_qty' => $productDemandQty,
                     'uom_code' => (string)($component['uom_code'] ?? ''),
                     'stock_state' => $stockState,
                 ];
@@ -584,6 +653,7 @@ class Dashboard extends MY_Controller
         if (empty($candidateRows)) {
             $emptyResult['summary']['empty_component_count'] = $emptyComponentCount;
             $emptyResult['summary']['critical_component_count'] = $criticalComponentCount;
+            $emptyResult['purchase_rows'] = $this->dashboard_direct_product_material_purchase_rows($divisionId);
             return $emptyResult;
         }
 
@@ -644,6 +714,7 @@ class Dashboard extends MY_Controller
         if (empty($formulaByComponent) || empty($materialIds)) {
             $emptyResult['summary']['empty_component_count'] = $emptyComponentCount;
             $emptyResult['summary']['critical_component_count'] = $criticalComponentCount;
+            $emptyResult['purchase_rows'] = $this->dashboard_direct_product_material_purchase_rows($divisionId);
             return $emptyResult;
         }
 
@@ -681,6 +752,7 @@ class Dashboard extends MY_Controller
         }
 
         $suggestionRows = [];
+        $purchaseRows = [];
         $readyCount = 0;
         $waitingCount = 0;
         foreach ($candidateRows as $candidate) {
@@ -690,7 +762,7 @@ class Dashboard extends MY_Controller
             }
 
             $ingredients = [];
-            $piledIngredients = [];
+            $availableIngredients = [];
             $blockingIngredients = [];
             $maxPossibleBatches = null;
             $validIngredientCount = 0;
@@ -758,38 +830,37 @@ class Dashboard extends MY_Controller
                         : min($maxPossibleBatches, $availableBatches);
                 }
 
-                $isPiled = $isMaterial && $availableBatches >= 2;
+                $isAvailableForBatch = $isMaterial && $availableBatches >= 1;
                 $isBlocking = !$configValid || $availableBatches < 1;
                 $ingredient = [
                     'name' => $ingredientName,
                     'line_type' => $lineType,
+                    'ingredient_id' => $isMaterial
+                        ? (int)($formulaRow['material_id'] ?? 0)
+                        : (int)($formulaRow['sub_component_id'] ?? 0),
                     'source_division_id' => $sourceDivisionId,
                     'source_location_type' => $sourceLocationType,
                     'qty_per_batch' => $qtyPerBatch,
                     'stock_qty' => $stockQty,
                     'stock_value' => $stockValue,
+                    'unit_value' => $stockQty > 0 ? $stockValue / $stockQty : 0.0,
                     'uom_code' => $uomCode,
                     'available_batches' => $availableBatches,
-                    'is_piled' => $isPiled,
+                    'is_available_for_batch' => $isAvailableForBatch,
                     'is_blocking' => $isBlocking,
                     'config_valid' => $configValid,
                 ];
                 $ingredients[] = $ingredient;
-                if ($isPiled) {
-                    $piledIngredients[] = $ingredient;
+                if ($isAvailableForBatch) {
+                    $availableIngredients[] = $ingredient;
                 }
                 if ($isBlocking) {
                     $blockingIngredients[] = $ingredient;
                 }
             }
 
-            // Fokus halaman ini adalah bahan yang dapat ditindaklanjuti, bukan seluruh daftar stok kritis.
-            if (empty($piledIngredients) || $validIngredientCount <= 0) {
-                continue;
-            }
-
-            usort($piledIngredients, static function (array $left, array $right): int {
-                $valueComparison = (float)($right['stock_value'] ?? 0) <=> (float)($left['stock_value'] ?? 0);
+            usort($availableIngredients, static function (array $left, array $right): int {
+                $valueComparison = (float)($right['unit_value'] ?? 0) <=> (float)($left['unit_value'] ?? 0);
                 if ($valueComparison !== 0) {
                     return $valueComparison;
                 }
@@ -797,10 +868,51 @@ class Dashboard extends MY_Controller
             });
 
             $maxPossibleBatches = (int)($maxPossibleBatches ?? 0);
-            $isReady = empty($blockingIngredients) && $maxPossibleBatches >= 1;
             $yieldQty = max(0.0001, (float)$candidate['yield_qty']);
-            $neededOutput = max($yieldQty, (float)$candidate['min_stock'] - (float)$candidate['current_qty']);
+            $neededOutput = max(
+                $yieldQty,
+                (float)$candidate['min_stock'] + (float)($candidate['product_demand_qty'] ?? 0) - (float)$candidate['current_qty']
+            );
             $neededBatches = max(1, (int)ceil($neededOutput / $yieldQty));
+            $materialShortages = [];
+            $componentShortages = [];
+            foreach ($ingredients as &$ingredient) {
+                $ingredient['required_qty'] = (float)$ingredient['qty_per_batch'] * $neededBatches;
+                $ingredient['shortage_qty'] = $ingredient['line_type'] === 'MATERIAL'
+                    ? max(0.0, (float)$ingredient['required_qty'] - (float)$ingredient['stock_qty'])
+                    : 0.0;
+                if (!$ingredient['config_valid'] || (int)$ingredient['available_batches'] >= $neededBatches) {
+                    continue;
+                }
+                if ($ingredient['line_type'] === 'MATERIAL') {
+                    $materialShortages[] = $ingredient;
+                } elseif ($ingredient['line_type'] === 'COMPONENT') {
+                    $componentShortages[] = $ingredient;
+                }
+            }
+            unset($ingredient);
+
+            $candidate['ingredients'] = $ingredients;
+            $candidate['available_ingredients'] = $availableIngredients;
+            $candidate['blocking_ingredients'] = $blockingIngredients;
+            $candidate['material_shortages'] = $materialShortages;
+            $candidate['component_shortages'] = $componentShortages;
+            $candidate['formula_line_count'] = count($ingredients);
+            $candidate['ready_line_count'] = count($ingredients) - count($blockingIngredients);
+            $candidate['max_possible_batches'] = $maxPossibleBatches;
+            $candidate['target_batches'] = $neededBatches;
+
+            if ($validIngredientCount > 0) {
+                $purchaseRows[] = $candidate;
+            }
+
+            // Production advice requires at least one available material batch; purchase advice above
+            // remains visible even when every recipe material is currently empty.
+            if (empty($availableIngredients) || $validIngredientCount <= 0) {
+                continue;
+            }
+
+            $isReady = empty($blockingIngredients) && $maxPossibleBatches >= 1;
             $recommendedBatches = $isReady ? min($neededBatches, $maxPossibleBatches) : 0;
 
             if ($isReady) {
@@ -809,12 +921,6 @@ class Dashboard extends MY_Controller
                 $waitingCount++;
             }
 
-            $candidate['ingredients'] = $ingredients;
-            $candidate['piled_ingredients'] = $piledIngredients;
-            $candidate['blocking_ingredients'] = $blockingIngredients;
-            $candidate['formula_line_count'] = count($ingredients);
-            $candidate['ready_line_count'] = count($ingredients) - count($blockingIngredients);
-            $candidate['max_possible_batches'] = $maxPossibleBatches;
             $candidate['recommended_batches'] = $recommendedBatches;
             $candidate['production_state'] = $isReady ? 'READY' : 'WAITING_INPUT';
             $candidate['production_state_label'] = $isReady ? 'Siap diproses' : 'Perlu bahan pendukung';
@@ -845,6 +951,194 @@ class Dashboard extends MY_Controller
         asort($divisionOptions);
 
         $totalRows = count($suggestionRows);
+
+        // Aggregate gross requirements first, then deduct each location's
+        // stock once. Deducting the same balance per recipe overstates PO needs.
+        $purchaseMaterialRows = [];
+        $componentIdsForProducts = [];
+        foreach ($purchaseRows as $purchaseRow) {
+            $componentIdsForProducts[(int)($purchaseRow['component_id'] ?? 0)] = true;
+            foreach ((array)($purchaseRow['ingredients'] ?? []) as $shortage) {
+                $materialId = strtoupper((string)($shortage['line_type'] ?? '')) === 'MATERIAL' ? (int)($shortage['ingredient_id'] ?? 0) : 0;
+                $requiredQty = max(0.0, (float)($shortage['required_qty'] ?? 0));
+                if ($materialId <= 0 || empty($shortage['config_valid']) || $requiredQty <= 0.0001) {
+                    continue;
+                }
+                $key = implode(':', [
+                    $materialId,
+                    (int)($shortage['source_division_id'] ?? 0),
+                    strtoupper((string)($shortage['source_location_type'] ?? '')),
+                    strtoupper((string)($shortage['uom_code'] ?? '')),
+                ]);
+                if (!isset($purchaseMaterialRows[$key])) {
+                    $purchaseMaterialRows[$key] = [
+                        'material_id' => $materialId,
+                        'material_name' => (string)($shortage['name'] ?? '-'),
+                        'division_id' => (int)($shortage['source_division_id'] ?? 0),
+                        'division_name' => (string)($purchaseRow['division_name'] ?? '-'),
+                        'location_type' => strtoupper((string)($shortage['source_location_type'] ?? '')),
+                        'uom_code' => (string)($shortage['uom_code'] ?? ''),
+                        'stock_qty' => (float)($shortage['stock_qty'] ?? 0),
+                        'required_qty' => 0.0,
+                        'shortage_qty' => 0.0,
+                        'affected_components' => [],
+                        'affected_products' => [],
+                    ];
+                }
+                $purchaseMaterialRows[$key]['required_qty'] += $requiredQty;
+                $purchaseMaterialRows[$key]['stock_qty'] = max((float)$purchaseMaterialRows[$key]['stock_qty'], (float)($shortage['stock_qty'] ?? 0));
+                $purchaseMaterialRows[$key]['affected_components'][(int)$purchaseRow['component_id']] = (string)($purchaseRow['component_name'] ?? '-');
+            }
+        }
+
+        // Also capture direct raw-material recipe lines for active POS products
+        // below their configured product target; they do not pass through a component.
+        if ($this->dashboard_table_ready('mst_product_recipe') && $this->dashboard_table_ready('mst_product') && $this->dashboard_table_ready('pos_product_availability_cache')) {
+            $productDivisionWhere = $divisionId > 0 ? ' AND p.default_operational_division_id = ' . (int)$divisionId : '';
+            $criticalProducts = $this->dashboard_safe_query("SELECT DISTINCT p.id AS product_id, p.product_name, p.min_stock,
+                    p.default_operational_division_id AS division_id, COALESCE(d.name, '-') AS division_name,
+                    COALESCE(d.code, '') AS division_code, cache.outlet_id
+                FROM pos_product_availability_cache cache
+                INNER JOIN mst_product p ON p.id = cache.product_id AND p.is_active = 1
+                LEFT JOIN mst_operational_division d ON d.id = p.default_operational_division_id
+                WHERE p.show_pos = 1 AND p.min_stock > 0 {$productDivisionWhere}
+                ORDER BY FIELD(UPPER(d.code), 'KITCHEN', 'BAR', 'ROASTERY'), p.product_name, cache.outlet_id");
+            if ($criticalProducts) {
+                $this->load->library('PosAvailabilityRebuildService', null, 'posavailabilityrebuildservice');
+                $uomCodeMap = [];
+                $productOutletDemand = [];
+                $productDemandInfo = [];
+                $productDemandStock = [];
+                foreach ($criticalProducts->result_array() as $criticalProduct) {
+                    $productId = (int)($criticalProduct['product_id'] ?? 0);
+                    $outletId = (int)($criticalProduct['outlet_id'] ?? 0);
+                    if ($productId <= 0 || $outletId <= 0) continue;
+                    $live = $this->posavailabilityrebuildservice->resolve_live_availability($outletId, $productId, ['trigger_context' => 'DASHBOARD_PURCHASE_SUGGESTION']);
+                    if (empty($live['ok'])) continue;
+                    $missingUnits = max(0.0, (float)($criticalProduct['min_stock'] ?? 0) - (float)($live['estimated_available_qty'] ?? 0));
+                    if ($missingUnits <= 0.0001) continue;
+                    $fallbackDivisionId = (int)($criticalProduct['division_id'] ?? 0);
+                    $divisionCodeMap[$fallbackDivisionId] = strtoupper((string)($criticalProduct['division_code'] ?? ''));
+                    foreach ((array)($live['lines'] ?? []) as $line) {
+                        if (strtoupper((string)($line['line_type'] ?? '')) !== 'MATERIAL') continue;
+                        $requiredQty = max(0.0, (float)($line['required_qty_per_unit'] ?? 0));
+                        $stockQty = max(0.0, (float)($line['available_qty_live'] ?? 0));
+                        $materialId = (int)($line['material_id'] ?? 0);
+                        $sourceDivisionId = (int)($line['division_id'] ?? 0) ?: $fallbackDivisionId;
+                        if ($materialId <= 0 || $sourceDivisionId <= 0 || $requiredQty <= 0) continue;
+                        $uomId = (int)($line['required_uom_id'] ?? 0);
+                        if ($uomId > 0 && !isset($uomCodeMap[$uomId])) {
+                            $uomRow = $this->db->select('code')->from('mst_uom')->where('id', $uomId)->limit(1)->get()->row_array();
+                            $uomCodeMap[$uomId] = (string)($uomRow['code'] ?? '');
+                        }
+                        $uomCode = (string)($uomCodeMap[$uomId] ?? '');
+                        $locationType = $this->dashboard_component_suggestion_default_location((string)($divisionCodeMap[$sourceDivisionId] ?? ''));
+                        $materialName = trim((string)($line['source_name_snapshot'] ?? '')) ?: 'Bahan baku #' . $materialId;
+                        if ($locationType === '') continue;
+                        $identity = implode(':', [$materialId, $sourceDivisionId, $locationType, strtoupper($uomCode)]);
+                        $productKey = $productId . ':' . $identity;
+                        $productOutletDemand[$outletId][$productKey] = ($productOutletDemand[$outletId][$productKey] ?? 0.0) + ($requiredQty * $missingUnits);
+                        $productDemandInfo[$productKey] = [
+                            'identity' => $identity,
+                            'material_id' => $materialId,
+                            'material_name' => $materialName,
+                            'division_id' => $sourceDivisionId,
+                            'division_name' => (string)($criticalProduct['division_name'] ?? '-'),
+                            'location_type' => $locationType,
+                            'uom_code' => $uomCode,
+                            'product_id' => $productId,
+                            'product_name' => (string)$criticalProduct['product_name'],
+                        ];
+                        $productDemandStock[$productKey] = max((float)($productDemandStock[$productKey] ?? 0), $stockQty);
+                    }
+                }
+                $dedupedDemand = [];
+                foreach ($productOutletDemand as $outletRows) {
+                    foreach ($outletRows as $productKey => $qty) {
+                        $dedupedDemand[$productKey] = max((float)($dedupedDemand[$productKey] ?? 0), (float)$qty);
+                    }
+                }
+                foreach ($dedupedDemand as $productKey => $requiredQty) {
+                    $info = $productDemandInfo[$productKey] ?? null;
+                    if (!is_array($info) || $requiredQty <= 0.0001) continue;
+                    $key = (string)$info['identity'];
+                    if (!isset($purchaseMaterialRows[$key])) {
+                        $purchaseMaterialRows[$key] = [
+                            'material_id' => (int)$info['material_id'],
+                            'material_name' => (string)$info['material_name'],
+                            'division_id' => (int)$info['division_id'],
+                            'division_name' => (string)$info['division_name'],
+                            'location_type' => (string)$info['location_type'],
+                            'uom_code' => (string)$info['uom_code'],
+                            'stock_qty' => 0.0,
+                            'required_qty' => 0.0,
+                            'shortage_qty' => 0.0,
+                            'affected_components' => [],
+                            'affected_products' => [],
+                            'direct_sales_demand' => true,
+                        ];
+                    }
+                    $purchaseMaterialRows[$key]['required_qty'] += (float)$requiredQty;
+                    $purchaseMaterialRows[$key]['stock_qty'] = max((float)$purchaseMaterialRows[$key]['stock_qty'], (float)($productDemandStock[$productKey] ?? 0));
+                    $purchaseMaterialRows[$key]['affected_products'][(int)$info['product_id']] = (string)$info['product_name'];
+                    $purchaseMaterialRows[$key]['direct_sales_demand'] = true;
+                }
+            }
+        }
+
+        foreach ($purchaseMaterialRows as &$purchaseMaterialRow) {
+            $purchaseMaterialRow['shortage_qty'] = max(0.0, (float)($purchaseMaterialRow['required_qty'] ?? 0) - (float)($purchaseMaterialRow['stock_qty'] ?? 0));
+        }
+        unset($purchaseMaterialRow);
+        $purchaseMaterialRows = array_values(array_filter($purchaseMaterialRows, static function (array $row): bool {
+            return (float)($row['shortage_qty'] ?? 0) > 0.0001;
+        }));
+
+        $componentProductMap = [];
+        $componentIdsForProducts = array_values(array_filter(array_keys($componentIdsForProducts)));
+        if ($componentIdsForProducts && $this->dashboard_table_ready('mst_product_recipe') && $this->dashboard_table_ready('mst_product') && $this->dashboard_table_ready('pos_product_availability_cache')) {
+            $linkedProducts = $this->dashboard_safe_query(
+                'SELECT DISTINCT r.component_id, p.product_name FROM mst_product_recipe r '
+                . 'INNER JOIN mst_product p ON p.id = r.product_id '
+                . 'INNER JOIN pos_product_availability_cache pcache ON pcache.product_id = p.id '
+                . 'WHERE p.is_active = 1 AND UPPER(TRIM(r.line_type)) = "COMPONENT" '
+                . 'AND (UPPER(pcache.availability_status) IN ("OUT", "LIMITED") OR (p.min_stock > 0 AND pcache.estimated_available_qty <= p.min_stock)) '
+                . 'AND r.component_id IN (' . implode(',', array_map('intval', $componentIdsForProducts)) . ') '
+                . 'ORDER BY p.product_name'
+            );
+            if ($linkedProducts) {
+                foreach ($linkedProducts->result_array() as $linkedProduct) {
+                    $componentProductMap[(int)$linkedProduct['component_id']][] = (string)$linkedProduct['product_name'];
+                }
+            }
+        }
+        foreach ($purchaseMaterialRows as &$purchaseMaterialRow) {
+            $productNames = array_values((array)($purchaseMaterialRow['affected_products'] ?? []));
+            foreach (array_keys($purchaseMaterialRow['affected_components']) as $affectedComponentId) {
+                $productNames = array_merge($productNames, $componentProductMap[(int)$affectedComponentId] ?? []);
+            }
+            $purchaseMaterialRow['affected_components'] = array_values($purchaseMaterialRow['affected_components']);
+            $purchaseMaterialRow['affected_products'] = array_values(array_unique($productNames));
+            $purchaseMaterialRow['stock_state'] = (float)$purchaseMaterialRow['stock_qty'] <= 0.0001 ? 'EMPTY' : 'SHORT';
+        }
+        unset($purchaseMaterialRow);
+        $purchaseMaterialRows = array_values($purchaseMaterialRows);
+        usort($purchaseMaterialRows, static function (array $left, array $right): int {
+            $leftEmpty = ($left['stock_state'] ?? '') === 'EMPTY' ? 1 : 0;
+            $rightEmpty = ($right['stock_state'] ?? '') === 'EMPTY' ? 1 : 0;
+            $priority = static function (string $division): int {
+                return match (strtoupper(trim($division))) {
+                    'KITCHEN' => 0,
+                    'BAR' => 1,
+                    'ROASTERY' => 2,
+                    default => 3,
+                };
+            };
+            return ($priority((string)$left['division_name']) <=> $priority((string)$right['division_name']))
+                ?: ($rightEmpty <=> $leftEmpty)
+                ?: ((float)$right['shortage_qty'] <=> (float)$left['shortage_qty'])
+                ?: strcasecmp((string)$left['material_name'], (string)$right['material_name']);
+        });
         return [
             'month_key' => $targetMonth,
             'summary' => [
@@ -856,6 +1150,7 @@ class Dashboard extends MY_Controller
             ],
             'division_options' => $divisionOptions,
             'total_rows' => $totalRows,
+            'purchase_rows' => $purchaseMaterialRows,
             'rows' => array_slice($suggestionRows, 0, $limit),
         ];
     }
@@ -864,6 +1159,119 @@ class Dashboard extends MY_Controller
     {
         $divisionCode = strtoupper(trim($divisionCode));
         return in_array($divisionCode, ['BAR', 'KITCHEN', 'ROASTERY'], true) ? $divisionCode : '';
+    }
+
+    private function dashboard_direct_product_material_purchase_rows(int $divisionId): array
+    {
+        foreach (['mst_product_recipe', 'mst_product', 'pos_product_availability_cache'] as $table) {
+            if (!$this->dashboard_table_ready($table)) return [];
+        }
+        $divisionWhere = $divisionId > 0 ? ' AND p.default_operational_division_id = ' . (int)$divisionId : '';
+        $products = $this->dashboard_safe_query("SELECT DISTINCT p.id AS product_id, p.product_name, p.min_stock, p.default_operational_division_id AS division_id,
+                COALESCE(d.name, '-') AS division_name, COALESCE(d.code, '') AS division_code, cache.outlet_id
+            FROM pos_product_availability_cache cache
+            INNER JOIN mst_product p ON p.id=cache.product_id AND p.is_active=1
+            LEFT JOIN mst_operational_division d ON d.id=p.default_operational_division_id
+            WHERE (UPPER(cache.availability_status) IN ('OUT','LIMITED') OR (p.min_stock > 0 AND cache.estimated_available_qty <= p.min_stock)) {$divisionWhere}
+            ORDER BY FIELD(UPPER(d.code),'KITCHEN','BAR','ROASTERY'),p.product_name,cache.outlet_id");
+        if (!$products) return [];
+
+        $this->load->library('PosAvailabilityRebuildService', null, 'posavailabilityrebuildservice');
+        $uomCodes = [];
+        $divisionInfo = [];
+        $outletDemand = [];
+        $demandInfo = [];
+        foreach ($products->result_array() as $product) {
+            $productId = (int)($product['product_id'] ?? 0);
+            $outletId = (int)($product['outlet_id'] ?? 0);
+            if ($productId <= 0 || $outletId <= 0) continue;
+            $live = $this->posavailabilityrebuildservice->resolve_live_availability($outletId, $productId, ['trigger_context' => 'DASHBOARD_PURCHASE_SUGGESTION']);
+            if (empty($live['ok'])) continue;
+            $missingUnits = max(0.0, (float)($product['min_stock'] ?? 0) - (float)($live['estimated_available_qty'] ?? 0));
+            if ($missingUnits <= 0.0001) continue;
+            foreach ((array)($live['lines'] ?? []) as $line) {
+                if (strtoupper((string)($line['line_type'] ?? '')) !== 'MATERIAL') continue;
+                $required = max(0.0, (float)($line['required_qty_per_unit'] ?? 0));
+                $stock = max(0.0, (float)($line['available_qty_live'] ?? 0));
+                $materialId = (int)($line['material_id'] ?? 0);
+                $sourceDivisionId = (int)($line['division_id'] ?? 0) ?: (int)($product['division_id'] ?? 0);
+                if ($materialId <= 0 || $sourceDivisionId <= 0 || $required <= 0) continue;
+                $uomId = (int)($line['required_uom_id'] ?? 0);
+                if ($uomId > 0 && !array_key_exists($uomId, $uomCodes)) {
+                    $uomRow = $this->db->select('code')->from('mst_uom')->where('id', $uomId)->limit(1)->get()->row_array();
+                    $uomCodes[$uomId] = (string)($uomRow['code'] ?? '');
+                }
+                if (!array_key_exists($sourceDivisionId, $divisionInfo)) {
+                    $divisionInfo[$sourceDivisionId] = $this->db->select('name,code')->from('mst_operational_division')->where('id', $sourceDivisionId)->limit(1)->get()->row_array() ?: [];
+                }
+                $divisionRow = $divisionInfo[$sourceDivisionId];
+                $divisionCode = strtoupper((string)($divisionRow['code'] ?? $product['division_code'] ?? ''));
+                $location = $this->dashboard_component_suggestion_default_location($divisionCode);
+                if ($location === '') continue;
+                $uom = (string)($uomCodes[$uomId] ?? '');
+                $identity = implode(':', [$materialId, $sourceDivisionId, $location, strtoupper($uom)]);
+                $productKey = $productId . ':' . $identity;
+                $outletDemand[$outletId][$productKey] = ($outletDemand[$outletId][$productKey] ?? 0.0) + ($required * $missingUnits);
+                $demandInfo[$productKey] = [
+                    'identity' => $identity,
+                    'material_id' => $materialId,
+                    'material_name' => trim((string)($line['source_name_snapshot'] ?? '')) ?: 'Bahan baku #' . $materialId,
+                    'division_id' => $sourceDivisionId,
+                    'division_name' => (string)($divisionRow['name'] ?? $product['division_name'] ?? '-'),
+                    'location_type' => $location,
+                    'uom_code' => $uom,
+                    'stock_qty' => $stock,
+                    'product_id' => $productId,
+                    'product_name' => (string)$product['product_name'],
+                ];
+            }
+        }
+        $dedupedDemand = [];
+        foreach ($outletDemand as $outletRows) {
+            foreach ($outletRows as $productKey => $qty) {
+                $dedupedDemand[$productKey] = max((float)($dedupedDemand[$productKey] ?? 0), (float)$qty);
+            }
+        }
+        $rows = [];
+        foreach ($dedupedDemand as $productKey => $requiredQty) {
+            $info = $demandInfo[$productKey] ?? null;
+            if (!is_array($info)) continue;
+            $key = (string)$info['identity'];
+            if (!isset($rows[$key])) {
+                $rows[$key] = [
+                    'material_id' => (int)$info['material_id'],
+                    'material_name' => (string)$info['material_name'],
+                    'division_id' => (int)$info['division_id'],
+                    'division_name' => (string)$info['division_name'],
+                    'location_type' => (string)$info['location_type'],
+                    'uom_code' => (string)$info['uom_code'],
+                    'stock_qty' => (float)$info['stock_qty'],
+                    'required_qty' => 0.0,
+                    'shortage_qty' => 0.0,
+                    'affected_components' => [],
+                    'affected_products' => [],
+                    'direct_sales_demand' => true,
+                ];
+            }
+            $rows[$key]['required_qty'] += (float)$requiredQty;
+            $rows[$key]['stock_qty'] = max((float)$rows[$key]['stock_qty'], (float)$info['stock_qty']);
+            $rows[$key]['affected_products'][(int)$info['product_id']] = (string)$info['product_name'];
+        }
+        foreach ($rows as &$row) {
+            $row['shortage_qty'] = max(0.0, (float)$row['required_qty'] - (float)$row['stock_qty']);
+            $row['stock_state'] = (float)$row['stock_qty'] <= 0.0001 ? 'EMPTY' : 'SHORT';
+        }
+        unset($row);
+        $rows = array_values(array_filter($rows, static fn(array $row): bool => (float)$row['shortage_qty'] > 0.0001));
+        usort($rows, static function (array $a, array $b): int {
+            $rank = static fn(string $name): int => match (strtoupper(trim($name))) { 'KITCHEN' => 0, 'BAR' => 1, 'ROASTERY' => 2, default => 3 };
+            return ($rank((string)$a['division_name']) <=> $rank((string)$b['division_name']))
+                ?: ((float)$b['shortage_qty'] <=> (float)$a['shortage_qty'])
+                ?: strcasecmp((string)$a['material_name'], (string)$b['material_name']);
+        });
+        foreach ($rows as &$row) $row['affected_products'] = array_values($row['affected_products']);
+        unset($row);
+        return $rows;
     }
 
     private function dashboard_component_suggestion_source_location(
@@ -885,50 +1293,19 @@ class Dashboard extends MY_Controller
             return ['summary' => [], 'rows' => []];
         }
 
-        $summaryRows = $this->dashboard_safe_query("
-            SELECT
-                pac.availability_status,
-                pd.name AS division_name,
-                COUNT(*) AS total
-            FROM pos_product_availability_cache pac
-            INNER JOIN mst_product p ON p.id = pac.product_id
-            INNER JOIN mst_product_category pc ON pc.id = p.product_category_id
-            INNER JOIN mst_product_division pd ON pd.id = pc.product_division_id
-            WHERE pd.name != 'EVENT'
-              AND p.is_active = 1
-            GROUP BY pac.availability_status, pd.name
-            ORDER BY pd.name, pac.availability_status
-        ");
-
-        $summary = ['total' => 0, 'out' => 0, 'limited' => 0, 'available' => 0, 'by_division' => []];
-        if ($summaryRows) {
-            foreach ($summaryRows->result_array() as $r) {
-                $div = (string)($r['division_name'] ?? 'LAIN');
-                $status = strtoupper((string)($r['availability_status'] ?? ''));
-                $cnt = (int)$r['total'];
-                $summary['total'] += $cnt;
-                if ($status === 'OUT') {
-                    $summary['out'] += $cnt;
-                } elseif ($status === 'LIMITED') {
-                    $summary['limited'] += $cnt;
-                } elseif ($status === 'AVAILABLE') {
-                    $summary['available'] += $cnt;
-                }
-                if (!isset($summary['by_division'][$div])) {
-                    $summary['by_division'][$div] = ['out' => 0, 'limited' => 0, 'available' => 0];
-                }
-                $summary['by_division'][$div][$status === 'OUT' ? 'out' : ($status === 'LIMITED' ? 'limited' : 'available')] += $cnt;
-            }
-        }
-
+        $summary = ['total' => 0, 'out' => 0, 'limited' => 0, 'available' => 0, 'critical' => 0, 'by_division' => []];
         $productRows = $this->dashboard_safe_query("
             SELECT
                 pac.product_id,
-                p.product_name,
+                COALESCE(NULLIF(TRIM(p.product_name), ''), CONCAT('Produk #', p.id)) AS product_name,
                 pd.name AS division_name,
                 pc.name AS category_name,
                 pac.availability_status,
                 ROUND(pac.estimated_available_qty, 2) AS qty,
+                GREATEST(COALESCE(p.min_stock, 0), 0) AS min_stock,
+                CASE WHEN pac.estimated_available_qty <= 0.0001 THEN 'OUT'
+                     WHEN p.min_stock > 0 AND pac.estimated_available_qty <= p.min_stock THEN 'CRITICAL'
+                     ELSE 'NORMAL' END AS stock_level_status,
                 COALESCE(u.code, '') AS uom_code,
                 pac.bottleneck_name_snapshot,
                 pac.bottleneck_kind,
@@ -947,10 +1324,56 @@ class Dashboard extends MY_Controller
                 pd.name,
                 pc.name,
                 p.product_name
-            LIMIT 300
+            LIMIT 1000
         ");
 
-        $rows = $productRows ? $productRows->result_array() : [];
+        $byProduct = [];
+        if ($productRows) {
+            $statusRank = ['OUT' => 0, 'LIMITED' => 1, 'AVAILABLE' => 2];
+            foreach ($productRows->result_array() as $row) {
+                $productId = (int)($row['product_id'] ?? 0);
+                if ($productId <= 0) continue;
+                $rowStatus = strtoupper((string)($row['availability_status'] ?? 'AVAILABLE'));
+                if (!isset($statusRank[$rowStatus])) $rowStatus = 'AVAILABLE';
+                $row['availability_status'] = $rowStatus;
+                $row['is_dirty'] = !empty($row['is_dirty']) ? 1 : 0;
+                if (!isset($byProduct[$productId])) {
+                    $byProduct[$productId] = $row;
+                    continue;
+                }
+                $current = $byProduct[$productId];
+                $currentStatus = strtoupper((string)$current['availability_status']);
+                $replace = $statusRank[$rowStatus] < $statusRank[$currentStatus]
+                    || ($rowStatus === $currentStatus && (float)$row['qty'] < (float)$current['qty']);
+                if ($replace) $byProduct[$productId] = $row;
+                $byProduct[$productId]['is_dirty'] = max((int)$current['is_dirty'], (int)$row['is_dirty']);
+            }
+        }
+        $rows = array_values($byProduct);
+        usort($rows, static function (array $a, array $b): int {
+            $rank = ['OUT' => 0, 'LIMITED' => 1, 'AVAILABLE' => 2];
+            $statusCompare = ($rank[strtoupper((string)$a['availability_status'])] ?? 2)
+                <=> ($rank[strtoupper((string)$b['availability_status'])] ?? 2);
+            if ($statusCompare !== 0) return $statusCompare;
+            $qtyCompare = (float)$a['qty'] <=> (float)$b['qty'];
+            if ($qtyCompare !== 0) return $qtyCompare;
+            return strcmp((string)$a['division_name'], (string)$b['division_name'])
+                ?: strcmp((string)$a['category_name'], (string)$b['category_name'])
+                ?: strcmp((string)$a['product_name'], (string)$b['product_name']);
+        });
+        foreach ($rows as $row) {
+            $div = (string)($row['division_name'] ?? 'LAIN');
+            $status = strtoupper((string)($row['availability_status'] ?? 'AVAILABLE'));
+            $bucket = $status === 'OUT' ? 'out' : ($status === 'LIMITED' ? 'limited' : 'available');
+            $summary['total']++;
+            $summary[$bucket]++;
+            if ((float)($row['qty'] ?? 0) > 0.0001 && (float)($row['min_stock'] ?? 0) > 0
+                && (float)$row['qty'] <= (float)$row['min_stock']) $summary['critical']++;
+            if (!isset($summary['by_division'][$div])) {
+                $summary['by_division'][$div] = ['out' => 0, 'limited' => 0, 'available' => 0];
+            }
+            $summary['by_division'][$div][$bucket]++;
+        }
         return ['summary' => $summary, 'rows' => $rows];
     }
 
@@ -2198,6 +2621,16 @@ class Dashboard extends MY_Controller
                     'per_page' => 25,
                 ]),
             ],
+            'warehouse' => [
+                'total' => 0,
+                'locations' => [],
+                'rows' => [],
+                'url' => site_url('inventory/stock/health') . '?' . http_build_query([
+                    'month' => date('Y-m'),
+                    'stock_domain' => 'MATERIAL',
+                    'location_scope' => 'WAREHOUSE',
+                ]),
+            ],
             'component' => [
                 'total' => 0,
                 'qty_mismatch_count' => 0,
@@ -2218,6 +2651,42 @@ class Dashboard extends MY_Controller
         } catch (Throwable $e) {
             log_message('error', 'Dashboard material reconcile mismatch failed: ' . $e->getMessage());
             $summary['material']['error'] = 'Ringkasan bahan baku belum bisa dimuat.';
+        }
+
+        try {
+            $this->load->model('Inventory_control_model');
+            $warehouseRows = $this->Inventory_control_model->list_inventory_health_rows([
+                'month' => $monthStart,
+                'stock_domain' => 'MATERIAL',
+                'location_scope' => 'WAREHOUSE',
+            ], 6, 0);
+            $warehouseSummary = $this->Inventory_control_model->inventory_health_summary($monthStart, 'WAREHOUSE');
+            $bucket = $summary['warehouse'];
+            $bucket['total'] = (int)($warehouseSummary['material']['mismatch_rows'] ?? 0);
+            $bucket['rows'] = [];
+            foreach ($warehouseRows as $row) {
+                $gap = round((float)($row['qty_gap'] ?? 0), 4);
+                $valueGap = round((float)($row['value_gap'] ?? 0), 2);
+                $valueOnly = abs($gap) <= 0.0001 && abs($valueGap) > 1;
+                $itemUrl = $bucket['url'] . '&q=' . rawurlencode((string)($row['inventory_name'] ?? ''));
+                $bucket['rows'][] = [
+                    'name' => (string)($row['inventory_name'] ?? 'Bahan baku'),
+                    'location' => 'Gudang',
+                    'gap' => $gap,
+                    'gap_value' => $valueGap,
+                    'gap_type' => $valueOnly ? 'currency' : 'qty',
+                    'url' => $itemUrl,
+                ];
+            }
+            $bucket['locations'] = $bucket['total'] > 0 ? [[
+                'label' => 'Gudang',
+                'total' => $bucket['total'],
+                'url' => $bucket['url'],
+            ]] : [];
+            $summary['warehouse'] = $bucket;
+        } catch (Throwable $e) {
+            log_message('error', 'Dashboard warehouse lot mismatch failed: ' . $e->getMessage());
+            $summary['warehouse']['error'] = 'Ringkasan mismatch stok Gudang belum bisa dimuat.';
         }
 
         try {

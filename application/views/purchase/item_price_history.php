@@ -14,7 +14,7 @@ $preselectedId = (int)($preselected_id ?? 0);
     background:#fff; border:1px solid rgba(201,183,168,.72); border-radius:14px;
     box-shadow:0 16px 36px rgba(61,38,27,.14); overflow:hidden; max-height:280px; overflow-y:auto;
   }
-  .iph-search-item { padding:.7rem .9rem; cursor:pointer; border-bottom:1px solid rgba(232,220,210,.9); }
+  .iph-search-item { display:block; padding:.7rem .9rem; cursor:pointer; border:0; border-bottom:1px solid rgba(232,220,210,.9); }
   .iph-search-item:last-child { border-bottom:0; }
   .iph-search-item:hover, .iph-search-item.is-active { background:#fff7f2; }
   .iph-search-name { font-weight:700; color:#382a2b; font-size:.9rem; }
@@ -84,7 +84,7 @@ $preselectedId = (int)($preselected_id ?? 0);
         <label class="form-label small mb-1">Tampilkan</label>
         <div class="btn-group w-100" role="group">
           <input type="radio" class="btn-check" name="iph_mode" id="iph_hpp" value="hpp" checked>
-          <label class="btn btn-outline-primary btn-sm" for="iph_hpp">HPP / Isi</label>
+          <label class="btn btn-outline-primary btn-sm" id="iph-hpp-label" for="iph_hpp">HPP / Isi</label>
           <input type="radio" class="btn-check" name="iph_mode" id="iph_buy" value="buy">
           <label class="btn btn-outline-primary btn-sm" for="iph_buy">Harga / Pack</label>
         </div>
@@ -128,8 +128,8 @@ $preselectedId = (int)($preselected_id ?? 0);
       <thead class="table-light">
         <tr>
           <th>#</th><th>Tanggal</th><th>Nama / Brand</th><th>Divisi</th><th>Sumber</th>
-          <th class="text-end">Qty Isi</th><th class="text-end">Qty Pack</th>
-          <th class="text-end">HPP / Isi</th><th class="text-end">Harga / Pack</th>
+          <th class="text-end">Qty Isi</th><th class="text-end" id="iph-buy-qty-heading">Qty Pack</th>
+          <th class="text-end" id="iph-unit-cost-heading">HPP / Isi</th><th class="text-end" id="iph-buy-price-heading">Harga / Pack</th>
         </tr>
       </thead>
       <tbody id="iph-table-body"></tbody>
@@ -143,7 +143,9 @@ $preselectedId = (int)($preselected_id ?? 0);
 
 <script>
 (function () {
-  const BASE = '<?php echo site_url(); ?>';
+  const PAGE_URL = '<?php echo site_url('purchase/item-price-history'); ?>';
+  const SEARCH_URL = '<?php echo site_url('purchase/item-price-search'); ?>';
+  const HISTORY_URL = '<?php echo site_url('purchase/item-price-history/data'); ?>';
   let chart = null;
   let searchTimer = null;
   let selectedItem = <?php echo $preselected ? json_encode($preselected) : 'null'; ?>;
@@ -152,6 +154,10 @@ $preselectedId = (int)($preselected_id ?? 0);
   let historyHasMore = false;
   let historyRequest = null;
   let historyRequestSerial = 0;
+  let searchRequest = null;
+  let searchRequestSerial = 0;
+  let searchItems = [];
+  let activeSearchIndex = -1;
 
   /* ── helpers ──────────────────────────────────────────────── */
   function money(v) { return 'Rp ' + Number(v||0).toLocaleString('id-ID',{minimumFractionDigits:2,maximumFractionDigits:2}); }
@@ -179,6 +185,11 @@ $preselectedId = (int)($preselected_id ?? 0);
   const chartTitle   = document.getElementById('iph-chart-title');
   const paginationMeta = document.getElementById('iph-pagination-meta');
   const loadMoreBtn  = document.getElementById('iph-load-more-btn');
+  const hppModeInput = document.getElementById('iph_hpp');
+  const hppModeLabel = document.getElementById('iph-hpp-label');
+  const unitCostHeading = document.getElementById('iph-unit-cost-heading');
+  const buyPriceHeading = document.getElementById('iph-buy-price-heading');
+  const buyQtyHeading = document.getElementById('iph-buy-qty-heading');
 
   function showState(type, copy) {
     const options = {
@@ -233,17 +244,33 @@ $preselectedId = (int)($preselected_id ?? 0);
     preview.style.display = 'block';
   }
 
+  function applyItemPriceBasis(item) {
+    const isMaterial = Number(item?.is_material ?? (Number(item?.material_id || 0) > 0 ? 1 : 0)) === 1;
+    const wasDisabled = hppModeInput.disabled;
+    hppModeInput.disabled = !isMaterial;
+    hppModeLabel.classList.toggle('d-none', !isMaterial);
+    if (!isMaterial) document.getElementById('iph_buy').checked = true;
+    else if (wasDisabled) hppModeInput.checked = true;
+    unitCostHeading.textContent = isMaterial ? 'HPP / Isi' : 'Harga beli / satuan';
+    unitCostHeading.classList.toggle('d-none', !isMaterial);
+    buyPriceHeading.textContent = isMaterial ? 'Harga / Pack' : 'Harga / satuan beli';
+    buyQtyHeading.textContent = isMaterial ? 'Qty Pack' : 'Qty Satuan Beli';
+  }
+
   /* ── Item search ──────────────────────────────────────────── */
   function selectItem(item) {
     abortHistoryRequest();
     selectedItem = item;
+    applyItemPriceBasis(item);
     itemInput.value  = item.item_name;
     itemIdInput.value = item.id;
     searchResults.style.display = 'none';
     searchResults.innerHTML = '';
     showItemPreview(item);
     loadBtn.disabled = false;
-    history.replaceState({}, '', BASE + 'purchase/item-price-history/' + item.id);
+    const pageUrl = new URL(PAGE_URL, window.location.href);
+    pageUrl.searchParams.set('item_id', String(item.id));
+    history.replaceState({}, '', pageUrl.toString());
     resetHistory();
     loadData(false);
   }
@@ -253,52 +280,106 @@ $preselectedId = (int)($preselected_id ?? 0);
     selectedItem = null;
     itemIdInput.value = '0';
     loadBtn.disabled = true;
+    searchItems = [];
+    activeSearchIndex = -1;
     preview.style.display = 'none';
     resetHistory();
     showState('initial');
   }
 
   async function runSearch(q) {
-    if (q.length < 2) { searchResults.style.display = 'none'; return; }
+    if (q.length < 2) {
+      searchRequestSerial++;
+      if (searchRequest) searchRequest.abort();
+      searchRequest = null;
+      searchResults.style.display = 'none';
+      return;
+    }
+    const requestId = ++searchRequestSerial;
+    if (searchRequest) searchRequest.abort();
+    searchRequest = new AbortController();
+    searchItems = [];
+    activeSearchIndex = -1;
     searchResults.innerHTML = '<div class="p-3 text-muted small"><span class="spinner-border spinner-border-sm me-2"></span>Mencari...</div>';
     searchResults.style.display = 'block';
     try {
-      const res  = await fetch(BASE + 'purchase/item-price-history/item-search?q=' + encodeURIComponent(q), {
-        headers: {'X-Requested-With':'XMLHttpRequest', 'Accept':'application/json'}
+      const url = new URL(SEARCH_URL, window.location.href);
+      url.searchParams.set('q', q);
+      const res  = await fetch(url.toString(), {
+        headers: {'X-Requested-With':'XMLHttpRequest', 'Accept':'application/json'},
+        credentials: 'same-origin',
+        signal: searchRequest.signal,
       });
       const text = await res.text();
       let json;
       try { json = JSON.parse(text); } catch(pe) {
-        searchResults.innerHTML = '<div class="p-3 text-danger small">Response error. Cek permission.</div>';
+        if (requestId === searchRequestSerial) searchResults.innerHTML = '<div class="p-3 text-danger small">Respons pencarian tidak valid. Muat ulang halaman atau periksa sesi login.</div>';
+        return;
+      }
+      if (requestId !== searchRequestSerial) return;
+      if (!res.ok || json.ok === false) {
+        searchResults.innerHTML = '<div class="p-3 text-danger small">' + esc(json.message || ('Pencarian gagal (HTTP ' + res.status + ').')) + '</div>';
         return;
       }
       const rows = Array.isArray(json.rows) ? json.rows : [];
+      searchItems = rows;
+      activeSearchIndex = rows.length ? 0 : -1;
       if (!rows.length) {
         searchResults.innerHTML = '<div class="p-3 text-muted small">Tidak ada item cocok untuk "<em>' + esc(q) + '</em>".</div>';
         return;
       }
       searchResults.innerHTML = rows.map(function(r, idx) {
         const meta = [r.material_name, r.category_name, r.content_uom].filter(Boolean).join(' · ');
-        return `<div class="iph-search-item" data-idx="${idx}">
+        return `<button type="button" class="iph-search-item w-100 text-start bg-white" data-idx="${idx}">
           <div class="iph-search-name">${esc(r.item_name)}</div>
           ${meta ? `<div class="iph-search-meta">${esc(meta)}</div>` : ''}
-        </div>`;
+        </button>`;
       }).join('');
       searchResults.querySelectorAll('.iph-search-item').forEach(function(el) {
-        el.addEventListener('mousedown', function(ev) {
-          ev.preventDefault(); // prevent blur before click registers
+        el.addEventListener('mouseenter', function() { activeSearchIndex = Number(el.dataset.idx); });
+        el.addEventListener('click', function() {
           selectItem(rows[Number(el.dataset.idx)]);
         });
       });
     } catch(e) {
+      if (e.name === 'AbortError' || requestId !== searchRequestSerial) return;
       searchResults.innerHTML = '<div class="p-3 text-danger small">' + esc(e.message || 'Gagal mencari') + '</div>';
+    } finally {
+      if (requestId === searchRequestSerial) searchRequest = null;
     }
   }
 
   itemInput.addEventListener('input', function() {
+    searchRequestSerial++;
+    if (searchRequest) searchRequest.abort();
+    searchRequest = null;
     if (!this.value.trim()) { clearSelection(); searchResults.style.display = 'none'; return; }
     clearTimeout(searchTimer);
     searchTimer = setTimeout(function() { runSearch(itemInput.value.trim()); }, 260);
+  });
+
+  itemInput.addEventListener('keydown', function(event) {
+    if (event.key === 'ArrowDown' && searchItems.length) {
+      event.preventDefault();
+      activeSearchIndex = (activeSearchIndex + 1) % searchItems.length;
+      searchResults.querySelectorAll('.iph-search-item').forEach((el, index) => el.classList.toggle('is-active', index === activeSearchIndex));
+      return;
+    }
+    if (event.key === 'ArrowUp' && searchItems.length) {
+      event.preventDefault();
+      activeSearchIndex = (activeSearchIndex - 1 + searchItems.length) % searchItems.length;
+      searchResults.querySelectorAll('.iph-search-item').forEach((el, index) => el.classList.toggle('is-active', index === activeSearchIndex));
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      clearTimeout(searchTimer);
+      if (searchResults.style.display !== 'none' && searchItems.length) {
+        selectItem(searchItems[Math.max(0, activeSearchIndex)]);
+      } else {
+        runSearch(itemInput.value.trim());
+      }
+    }
   });
 
   document.addEventListener('click', function(e) {
@@ -312,7 +393,7 @@ $preselectedId = (int)($preselected_id ?? 0);
     const reversed = [...rows].reverse();
     const dates  = reversed.map(r => r.movement_date);
     const values = reversed.map(r => parseFloat(mode === 'hpp' ? r.unit_cost : r.price_per_buy) || 0);
-    const label  = mode === 'hpp' ? 'HPP / Satuan Isi' : 'Harga Beli / Pack';
+    const label  = mode === 'hpp' ? 'HPP / Satuan Isi' : (Number(selectedItem?.is_material ?? (Number(selectedItem?.material_id || 0) > 0 ? 1 : 0)) === 1 ? 'Harga Beli / Pack' : 'Harga Beli / Satuan');
 
     const container = document.getElementById('iph-chart-container');
     container.innerHTML = '';
@@ -341,6 +422,9 @@ $preselectedId = (int)($preselected_id ?? 0);
     if (!rows.length) { tableBody.innerHTML = '<tr><td colspan="9" class="text-center text-muted py-3">Belum ada data.</td></tr>'; return; }
     tableBody.innerHTML = rows.map(function(r, i) {
       const brand = r.brand && r.brand !== r.item_name ? r.brand : '';
+      const buyQty = parseFloat(r.qty_buy_delta || 0) > 0
+        ? `${num(r.qty_buy_delta)} <span class="text-muted small">${esc(r.buy_uom || 'satuan beli')}</span>`
+        : '<span class="text-muted">-</span>';
       return `<tr>
         <td class="text-muted small">${i+1}</td>
         <td class="small">${esc(r.movement_date||'-')}</td>
@@ -351,8 +435,8 @@ $preselectedId = (int)($preselected_id ?? 0);
         <td>${r.division_name ? `<span class="iph-div-badge">${esc(r.division_name)}</span>` : '<span class="text-muted">-</span>'}</td>
         <td><span class="small ${r.source_type === 'PURCHASE_RECEIPT' ? 'text-success' : (r.source_type === 'PAID_PURCHASE_ORDER' ? 'text-primary' : 'text-muted')}">${esc(r.source_type === 'PURCHASE_RECEIPT' ? (r.source_ref || 'Receipt') : (r.source_type === 'PAID_PURCHASE_ORDER' ? (r.source_ref || 'PO lunas') : 'Ledger lama'))}</span></td>
         <td class="text-end">${num(r.qty_content_delta)} <span class="text-muted small">${esc(r.content_uom||'')}</span></td>
-        <td class="text-end">${parseFloat(r.qty_buy_delta||0)>0 ? num(r.qty_buy_delta)+' <span class="text-muted small">pack</span>' : '<span class="text-muted">-</span>'}</td>
-        <td class="text-end fw-semibold">${money(r.unit_cost)}</td>
+        <td class="text-end">${buyQty}</td>
+        <td class="text-end fw-semibold ${Number(selectedItem?.is_material ?? (Number(selectedItem?.material_id || 0) > 0 ? 1 : 0)) === 1 ? '' : 'd-none'}">${money(r.unit_cost)}</td>
         <td class="text-end">${parseFloat(r.price_per_buy||0)>0 ? money(r.price_per_buy) : '<span class="text-muted">-</span>'}</td>
       </tr>`;
     }).join('');
@@ -391,7 +475,9 @@ $preselectedId = (int)($preselected_id ?? 0);
     try {
       const limit = Number(document.getElementById('iph-limit').value || 20);
       const mode  = getMode();
-      const res  = await fetch(BASE + 'purchase/item-price-history/data?item_id=' + itemId + '&limit=' + limit + '&offset=' + offset + '&mode=' + mode, {
+      const url = new URL(HISTORY_URL, window.location.href);
+      url.search = new URLSearchParams({item_id: String(itemId), limit: String(limit), offset: String(offset), mode}).toString();
+      const res  = await fetch(url.toString(), {
         headers: {'X-Requested-With':'XMLHttpRequest', 'Accept':'application/json'}, signal: request.signal
       });
       const text = await res.text();
@@ -405,7 +491,7 @@ $preselectedId = (int)($preselected_id ?? 0);
       historyRows = shouldAppend ? historyRows.concat(rows) : rows;
       historyTotal = Number(total || 0);
       historyHasMore = Boolean(json.meta?.has_more);
-      const modeLabel = mode === 'hpp' ? 'HPP / Satuan Isi' : 'Harga Beli / Pack';
+      const modeLabel = mode === 'hpp' ? 'HPP / Satuan Isi' : (Number(selectedItem?.is_material ?? (Number(selectedItem?.material_id || 0) > 0 ? 1 : 0)) === 1 ? 'Harga Beli / Pack' : 'Harga Beli / Satuan');
       chartTitle.textContent = (selectedItem?.item_name || 'Item') + ' — ' + modeLabel;
       chartMeta.textContent  = historyRows.length + ' dari ' + historyTotal + ' total transaksi';
 
@@ -443,6 +529,7 @@ $preselectedId = (int)($preselected_id ?? 0);
   <?php if ($preselected): ?>
   itemInput.value = '<?php echo html_escape($preselected['item_name']); ?>';
   loadBtn.disabled = false;
+  applyItemPriceBasis(selectedItem);
   showItemPreview(selectedItem);
   loadData(false);
   <?php endif; ?>

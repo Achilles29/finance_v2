@@ -788,11 +788,15 @@ $(function () {
             window.FinanceUI.confirm(message).then(function (ok) {
                 if (!ok) return;
                 target.dataset.confirmed = '1';
-                setButtonLoading(target, target.getAttribute('data-loading-label') || 'Memproses...');
                 if (target.tagName === 'A') {
+                    setButtonLoading(target, target.getAttribute('data-loading-label') || 'Memproses...');
                     window.location.href = target.getAttribute('href');
                 } else if (target.tagName === 'BUTTON') {
-                    target.click();
+                    if (target.form && typeof target.form.requestSubmit === 'function') {
+                        target.form.requestSubmit(target);
+                    } else {
+                        target.click();
+                    }
                 }
             });
         });

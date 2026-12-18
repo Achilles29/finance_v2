@@ -3562,7 +3562,7 @@ class Payroll_model extends CI_Model
         }
     }
 
-    private function refresh_cash_advance_outstanding(int $cashAdvanceId): void
+    private function refresh_cash_advance_outstanding(int $cashAdvanceId, bool $autoSettle = true): void
     {
         $row = $this->db->select('id, amount, status')
             ->from('pay_cash_advance')
@@ -3580,8 +3580,11 @@ class Payroll_model extends CI_Model
         $amount = round((float)($row['amount'] ?? 0), 2);
         $outstanding = max(0, round($amount - $paidTotal, 2));
         $status = strtoupper((string)($row['status'] ?? 'DRAFT'));
-        if ($status === 'APPROVED' && $outstanding <= 0) {
+        if ($autoSettle && $status === 'APPROVED' && $outstanding <= 0) {
             $status = 'SETTLED';
+        }
+        if ($status !== 'APPROVED') {
+            $outstanding = 0.0;
         }
         $this->db->where('id', $cashAdvanceId)->update('pay_cash_advance', [
             'outstanding_amount' => $outstanding,
@@ -3606,7 +3609,15 @@ class Payroll_model extends CI_Model
             return ['ok' => false, 'message' => 'Pegawai, tanggal request, dan nominal wajib valid.'];
         }
         if (!in_array($status, ['DRAFT', 'APPROVED', 'REJECTED', 'SETTLED', 'VOID'], true)) {
-            $status = 'DRAFT';
+            return ['ok' => false, 'message' => 'Status kasbon tidak valid.'];
+        }
+        if ($status === 'VOID') {
+            return $id > 0
+                ? $this->void_cash_advance($id, $notes, $actorUserId)
+                : ['ok' => false, 'message' => 'Kasbon baru tidak dapat langsung berstatus VOID.'];
+        }
+        if ($id <= 0 && $status === 'SETTLED') {
+            return ['ok' => false, 'message' => 'Simpan kasbon sebagai APPROVED, lalu catat pelunasannya melalui Bayar Cicilan.'];
         }
         if ($status === 'APPROVED' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $approvedDate)) {
             $approvedDate = $requestDate;
@@ -3637,12 +3648,22 @@ class Payroll_model extends CI_Model
             $dbPayload['company_account_id'] = $companyAccountId > 0 ? $companyAccountId : null;
         }
 
-        $this->db->trans_start();
+        $this->db->trans_begin();
         if ($id > 0) {
-            $exists = $this->get_cash_advance_by_id($id);
+            $exists = $this->db->query('SELECT * FROM pay_cash_advance WHERE id = ? FOR UPDATE', [$id])->row_array();
             if (!$exists) {
-                $this->db->trans_complete();
+                $this->db->trans_rollback();
                 return ['ok' => false, 'message' => 'Data kasbon tidak ditemukan.'];
+            }
+            $installments = $this->db->query('SELECT * FROM pay_cash_advance_installment WHERE cash_advance_id = ? FOR UPDATE', [$id])->result_array();
+            $paidTotal = round(array_sum(array_column($installments, 'paid_amount')), 2);
+            $hasDisbursement = $this->db->table_exists('fin_account_mutation_log')
+                && $this->db->where('ref_module', 'PAYROLL')->where('ref_table', 'pay_cash_advance')
+                    ->where('ref_id', $id)->where('mutation_type', 'OUT')->count_all_results('fin_account_mutation_log') > 0;
+            $statusError = $this->cash_advance_edit_error($exists, $dbPayload, $paidTotal, $hasDisbursement);
+            if ($statusError !== '') {
+                $this->db->trans_rollback();
+                return ['ok' => false, 'message' => $statusError];
             }
             $this->db->where('id', $id)->update('pay_cash_advance', $dbPayload);
             $hasPaidInstallment = $this->db->select('COUNT(*) AS c', false)
@@ -3650,13 +3671,19 @@ class Payroll_model extends CI_Model
                 ->where('cash_advance_id', $id)
                 ->where('paid_amount >', 0)
                 ->get()->row_array();
-            if ((int)($hasPaidInstallment['c'] ?? 0) === 0) {
+            $scheduleChanged = !in_array((string)$exists['status'], ['APPROVED', 'SETTLED'], true)
+                || (int)$exists['tenor_month'] !== $tenor
+                || abs((float)$exists['amount'] - $amount) > 0.009
+                || (string)($exists['approved_date'] ?? '') !== $approvedDate;
+            if ((int)($hasPaidInstallment['c'] ?? 0) === 0 && $scheduleChanged) {
                 $this->db->where('cash_advance_id', $id)->delete('pay_cash_advance_installment');
                 if (in_array($status, ['APPROVED', 'SETTLED'], true) && $tenor > 0) {
                     $this->build_cash_advance_installments($id, $approvedDate !== '' ? $approvedDate : $requestDate, $amount, $tenor);
                 }
             }
-            $this->refresh_cash_advance_outstanding($id);
+            // Explicit status edits must not be silently undone by auto-settlement.
+            // Payment posting still uses the default automatic settlement behavior.
+            $this->refresh_cash_advance_outstanding($id, false);
             $wasApproved = in_array(strtoupper((string)($exists['status'] ?? 'DRAFT')), ['APPROVED', 'SETTLED'], true);
             $isApproved = in_array($status, ['APPROVED', 'SETTLED'], true);
             if ($isApproved) {
@@ -3664,15 +3691,26 @@ class Payroll_model extends CI_Model
                     $fresh = $this->get_cash_advance_by_id($id);
                     $post = $this->post_cash_advance_disbursement($id, $fresh ?: $dbPayload, $actorUserId);
                     if (empty($post['ok'])) {
-                        $this->db->trans_complete();
+                        $this->db->trans_rollback();
                         return $post;
                     }
                 }
             }
-            $this->db->trans_complete();
+            if ((string)$exists['status'] !== $status && $this->db->table_exists('aud_transaction_log')) {
+                $this->db->insert('aud_transaction_log', [
+                    'module_code' => 'PAYROLL', 'action_code' => 'CASH_ADVANCE_STATUS_UPDATE',
+                    'entity_table' => 'pay_cash_advance', 'entity_id' => $id,
+                    'transaction_no' => $exists['advance_no'], 'actor_user_id' => $actorUserId > 0 ? $actorUserId : null,
+                    'before_payload' => json_encode(['status' => $exists['status'], 'outstanding_amount' => $exists['outstanding_amount']]),
+                    'after_payload' => json_encode(['status' => $status, 'paid_total' => $paidTotal]),
+                    'notes' => 'Perubahan status melalui form edit kasbon.',
+                ]);
+            }
             if (!$this->db->trans_status()) {
+                $this->db->trans_rollback();
                 return ['ok' => false, 'message' => 'Gagal memperbarui kasbon.'];
             }
+            $this->db->trans_commit();
             return ['ok' => true, 'message' => 'Kasbon berhasil diperbarui.'];
         }
 
@@ -3688,15 +3726,42 @@ class Payroll_model extends CI_Model
             $fresh = $this->get_cash_advance_by_id($newId);
             $post = $this->post_cash_advance_disbursement($newId, $fresh ?: $dbPayload, $actorUserId);
             if (empty($post['ok'])) {
-                $this->db->trans_complete();
+                $this->db->trans_rollback();
                 return $post;
             }
         }
-        $this->db->trans_complete();
         if (!$this->db->trans_status()) {
+            $this->db->trans_rollback();
             return ['ok' => false, 'message' => 'Gagal menambahkan kasbon.'];
         }
+        $this->db->trans_commit();
         return ['ok' => true, 'message' => 'Kasbon berhasil ditambahkan.'];
+    }
+
+    private function cash_advance_edit_error(array $before, array $after, float $paidTotal, bool $hasDisbursement): string
+    {
+        $status = (string)$after['status'];
+        if ((string)$before['status'] === 'VOID') {
+            return 'Kasbon VOID tidak dapat diaktifkan kembali. Buat kasbon baru agar riwayat pembatalan tetap utuh.';
+        }
+        if ($hasDisbursement || $paidTotal > 0 || $before['status'] === 'SETTLED') {
+            foreach (['employee_id', 'amount', 'company_account_id'] as $field) {
+                if (abs((float)($before[$field] ?? 0) - (float)($after[$field] ?? 0)) > 0.009) {
+                    return 'Pegawai, nominal, dan rekening tidak dapat diganti setelah ada pencairan atau pembayaran. Status dan catatan tetap dapat diedit sesuai saldo.';
+                }
+            }
+            if (in_array($status, ['DRAFT', 'REJECTED'], true)) {
+                return 'Kasbon sudah memiliki pencairan atau pembayaran. Gunakan VOID untuk pembatalan jika belum ada cicilan terbayar.';
+            }
+        }
+        $remaining = round((float)$after['amount'] - $paidTotal, 2);
+        if ($remaining < -0.009) {
+            return 'Nominal kasbon tidak boleh lebih kecil dari total pembayaran.';
+        }
+        if ($status === 'SETTLED' && $before['status'] !== 'SETTLED' && $remaining > 0.009) {
+            return 'Kasbon masih memiliki sisa pembayaran. Catat pelunasan melalui Bayar Cicilan; status akan otomatis menjadi SETTLED.';
+        }
+        return '';
     }
 
     private function register_cash_advance_salary_cut(int $cashAdvanceId, array $header, float $amount, string $salaryCutDate, int $actorUserId = 0): void
@@ -4313,6 +4378,8 @@ class Payroll_model extends CI_Model
             ->join('org_position p', "w.weight_scope = 'POSITION' AND p.id = w.scope_id", 'left', false)
             ->join('org_employee e', "w.weight_scope = 'EMPLOYEE' AND e.id = w.scope_id", 'left', false)
             ->join('att_shift s', "w.weight_scope = 'SHIFT' AND s.id = w.scope_id", 'left', false);
+
+        $db->where("(w.weight_scope <> 'EMPLOYEE' OR e.is_active = 1)", null, false);
 
         $status = strtoupper(trim($status));
         if ($status === 'ACTIVE') {
@@ -6496,14 +6563,16 @@ class Payroll_model extends CI_Model
             'target_progress_end' => null,
         ];
 
-        $planId = (int)($rule['linked_target_plan_id'] ?? 0);
-        if ($planId <= 0 || !$this->db->table_exists('fin_target_plan')) {
-            return $default;
-        }
-
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $bonusDate)) {
             $bonusDate = date('Y-m-d');
         }
+        $templatePlan = $this->find_bonus_template_target_plan((int)($rule['id'] ?? 0), 'MONTHLY', $bonusDate, (int)($rule['division_id'] ?? 0));
+        $planId = (int)($templatePlan['id'] ?? 0);
+        if ($planId <= 0) $planId = (int)($rule['linked_target_plan_id'] ?? 0);
+        if ($planId <= 0 || !$this->db->table_exists('fin_target_plan')) {
+            return $default;
+        }
+        $default['target_plan_id'] = $planId;
 
         $CI = &get_instance();
         $CI->load->model('Finance_report_model');
@@ -6570,7 +6639,10 @@ class Payroll_model extends CI_Model
             $bonusDate = date('Y-m-d');
         }
 
-        $planId = $forcedPlanId > 0 ? $forcedPlanId : (int)($rule['daily_target_plan_id'] ?? 0);
+        $templatePlan = $forcedPlanId > 0 ? [] : $this->find_bonus_template_target_plan((int)($rule['id'] ?? 0), 'DAILY', $bonusDate, (int)($rule['division_id'] ?? 0));
+        $planId = $forcedPlanId > 0 ? $forcedPlanId : (int)($templatePlan['id'] ?? 0);
+        if ($planId <= 0) $planId = (int)($rule['daily_target_plan_id'] ?? 0);
+        if (!empty($templatePlan['id'])) $default['notes'] = 'Ambang omzet harian diambil otomatis dari template target untuk periode ini.';
         if ($planId <= 0) {
             $autoPlan = $this->find_bonus_daily_target_plan_by_date($bonusDate, (int)($rule['division_id'] ?? 0));
             if (!empty($autoPlan['id'])) {
@@ -6621,6 +6693,34 @@ class Payroll_model extends CI_Model
             'target_name' => (string)($plan['target_name'] ?? ''),
             'notes' => 'Ambang omzet harian diambil dari target aktif: ' . (string)($line['metric_label'] ?? 'Omzet POS') . '.',
         ];
+    }
+
+    private function find_bonus_template_target_plan(int $ruleId, string $scope, string $bonusDate, int $divisionId = 0): array
+    {
+        if ($ruleId <= 0 || !$this->db->table_exists('pay_bonus_target_template_link')
+            || !$this->db->table_exists('fin_target_month_template') || !$this->db->table_exists('fin_target_plan')) return [];
+        $scope = strtoupper(trim($scope));
+        if (!in_array($scope,['DAILY','MONTHLY'],true) || !preg_match('/^\d{4}-\d{2}-\d{2}$/',$bonusDate)) return [];
+        $linkQuery=$this->db->select('l.template_id,l.target_name,l.division_id')
+            ->from('pay_bonus_target_template_link l')
+            ->join('fin_target_month_template t','t.id=l.template_id AND t.is_active=1','inner',false)
+            ->where('l.rule_id',$ruleId)->where('l.target_scope',$scope)->order_by('l.id','DESC')->limit(1);
+        if ($divisionId>0) $linkQuery->group_start()->where('l.division_id',$divisionId)->or_where('l.division_id IS NULL',null,false)->group_end();
+        $link=$linkQuery->get()->row_array();
+        if (!$link) return [];
+
+        $period=substr($bonusDate,0,7);
+        $planQuery=$this->db->select('tp.id,tp.target_name,tp.date_start,tp.date_end,tp.status,tp.division_id')
+            ->from('fin_target_plan tp')->where('tp.template_id',(int)$link['template_id'])
+            ->where('tp.template_period',$period)->where('tp.target_scope',$scope)->where('tp.target_name',(string)$link['target_name'])
+            ->where('tp.status','ACTIVE');
+        if ($scope==='DAILY') $planQuery->where('tp.target_date',$bonusDate);
+        else $planQuery->where('tp.date_start <=',$bonusDate)->where('tp.date_end >=',$bonusDate);
+        if (!empty($link['division_id'])) $planQuery->where('tp.division_id',(int)$link['division_id']);
+        elseif ($divisionId>0) $planQuery->group_start()->where('tp.division_id',$divisionId)->or_where('tp.division_id IS NULL',null,false)->group_end();
+        else $planQuery->where('tp.division_id IS NULL',null,false);
+        if ($divisionId>0) $planQuery->order_by('CASE WHEN tp.division_id='.$this->db->escape($divisionId).' THEN 0 ELSE 1 END','',false);
+        return $planQuery->order_by('tp.id','DESC')->limit(1)->get()->row_array() ?: [];
     }
 
     private function find_bonus_daily_target_plan_by_date(string $bonusDate, int $divisionId = 0): array
@@ -7399,6 +7499,92 @@ class Payroll_model extends CI_Model
         }
         $dailyRows = $db->get()->result_array();
 
+        $approvedAttendanceRequests = [];
+        if ($this->db->table_exists('att_pending_request')) {
+            $approvedRows = $this->db->select('employee_id, request_type, requested_status')
+                ->from('att_pending_request')
+                ->where('request_date', $bonusDate)
+                ->where('status', 'APPROVED')
+                ->where_in('request_type', ['MISSING_CHECKIN', 'MISSING_CHECKOUT', 'STATUS_CORRECTION'])
+                ->get()->result_array();
+            foreach ($approvedRows as $requestRow) {
+                $requestType = strtoupper((string)($requestRow['request_type'] ?? ''));
+                $requestedStatus = strtoupper((string)($requestRow['requested_status'] ?? ''));
+                if ($requestType === 'STATUS_CORRECTION' && !in_array($requestedStatus, ['PRESENT', 'LATE', 'HOLIDAY'], true)) {
+                    continue;
+                }
+                $approvedAttendanceRequests[(int)$requestRow['employee_id']][$requestType] = true;
+            }
+        }
+
+        if ($this->db->table_exists('att_shift_schedule') && $this->db->table_exists('att_shift')) {
+            $overnightColumn = $this->table_has_field('att_shift', 'is_overnight') ? 's.is_overnight' : '0 AS is_overnight';
+            $approvedLeaveClause = $this->db->table_exists('att_pending_request')
+                ? "AND NOT EXISTS (SELECT 1 FROM att_pending_request pr WHERE pr.employee_id=ss.employee_id AND pr.request_date=ss.schedule_date AND pr.status='APPROVED' AND (pr.request_type IN ('LEAVE','SICK') OR (pr.request_type='STATUS_CORRECTION' AND UPPER(COALESCE(pr.requested_status,'')) IN ('LEAVE','SICK'))))"
+                : '';
+            $scheduledMissingRows = $this->db->query("SELECT ss.employee_id,ss.shift_id,e.division_id,
+                    s.shift_code,s.shift_name,s.end_time,s.start_time,{$overnightColumn},
+                    ad.id AS daily_id,ad.attendance_status,ad.source_type,ad.checkin_at,ad.checkout_at
+                FROM att_shift_schedule ss
+                JOIN org_employee e ON e.id=ss.employee_id
+                JOIN att_shift s ON s.id=ss.shift_id
+                LEFT JOIN att_daily ad ON ad.employee_id=ss.employee_id AND ad.attendance_date=ss.schedule_date
+                WHERE ss.schedule_date=?
+                  AND (ad.id IS NULL OR ad.checkin_at IS NULL OR ad.checkout_at IS NULL)
+                  AND UPPER(COALESCE(s.shift_code,'')) NOT IN ('OFF','LIBUR','DAY_OFF')
+                  AND UPPER(COALESCE(ad.attendance_status,'')) NOT IN ('OFF','LEAVE','SICK')
+                  AND NOT (UPPER(COALESCE(ad.attendance_status,''))='HOLIDAY' AND ad.checkin_at IS NULL AND ad.checkout_at IS NULL)
+                  {$approvedLeaveClause}
+                  AND (?=0 OR ss.employee_id=?)", [$bonusDate, $employeeId, $employeeId])->result_array();
+            $dailyIndex = [];
+            foreach ($dailyRows as $index => $row) {
+                $dailyIndex[(int)($row['employee_id'] ?? 0)] = $index;
+            }
+            $todayJakarta = new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta'));
+            foreach ($scheduledMissingRows as $scheduledRow) {
+                $scheduledEmployeeId = (int)($scheduledRow['employee_id'] ?? 0);
+                if ($scheduledEmployeeId <= 0) continue;
+                if ($bonusDate > $todayJakarta->format('Y-m-d')) continue;
+                if ($bonusDate === $todayJakarta->format('Y-m-d')) {
+                    $endTime = trim((string)($scheduledRow['end_time'] ?? ''));
+                    if ($endTime === '') continue;
+                    $endAt = new DateTimeImmutable($bonusDate . ' ' . $endTime, new DateTimeZone('Asia/Jakarta'));
+                    $startTime = trim((string)($scheduledRow['start_time'] ?? ''));
+                    if (!empty($scheduledRow['is_overnight']) && $startTime !== '' && $endTime < $startTime) {
+                        $endAt = $endAt->modify('+1 day');
+                    }
+                    if ($endAt > $todayJakarta) {
+                        if (isset($dailyIndex[$scheduledEmployeeId])) {
+                            $dailyRows[$dailyIndex[$scheduledEmployeeId]]['penalty_shift_not_ended'] = 1;
+                        }
+                        continue;
+                    }
+                }
+
+                if (isset($dailyIndex[$scheduledEmployeeId])) {
+                    $dailyRows[$dailyIndex[$scheduledEmployeeId]]['penalty_missing_attendance'] = 1;
+                    continue;
+                }
+                $dailyIndex[$scheduledEmployeeId] = count($dailyRows);
+                $dailyRows[] = [
+                    'employee_id' => $scheduledEmployeeId,
+                    'shift_id' => (int)($scheduledRow['shift_id'] ?? 0),
+                    'division_id' => (int)($scheduledRow['division_id'] ?? 0),
+                    'shift_code' => (string)($scheduledRow['shift_code'] ?? ''),
+                    'shift_name' => (string)($scheduledRow['shift_name'] ?? ''),
+                    'end_time' => (string)($scheduledRow['end_time'] ?? ''),
+                    'is_overnight' => (int)($scheduledRow['is_overnight'] ?? 0),
+                    'attendance_status' => 'ALPHA',
+                    'source_type' => 'AUTO',
+                    'checkin_at' => null,
+                    'checkout_at' => null,
+                    'late_minutes' => 0,
+                    'early_leave_minutes' => 0,
+                    'penalty_missing_attendance' => 1,
+                ];
+            }
+        }
+
         if ($employeeId > 0) {
             $this->db->where('penalty_date', $bonusDate)->where('employee_id', $employeeId);
         } else {
@@ -7448,9 +7634,19 @@ class Payroll_model extends CI_Model
             }
             $shiftCode = strtoupper(trim((string)($dailyRow['shift_code'] ?? '')));
             $sourceType = strtoupper(trim((string)($dailyRow['source_type'] ?? 'AUTO')));
+            $approvedRequestTypes = (array)($approvedAttendanceRequests[$empId] ?? []);
+            $hasApprovedAttendanceRequest = !empty($approvedRequestTypes);
+            $hasBothApprovedPunchRequests = !empty($approvedRequestTypes['MISSING_CHECKIN'])
+                && !empty($approvedRequestTypes['MISSING_CHECKOUT']);
+            $missingScheduledAttendance = !empty($dailyRow['penalty_missing_attendance']);
             $eventQueue = [];
 
-            if ($status === 'ALPHA' && isset($typeMap['ALPHA'])) {
+            $manualAttendanceSource = in_array($sourceType, ['MANUAL', 'PENDING_APPROVAL'], true);
+            $manualAttendance = $manualAttendanceSource
+                || ($missingScheduledAttendance && $hasApprovedAttendanceRequest)
+                || $hasBothApprovedPunchRequests;
+            if (($status === 'ALPHA' || $missingScheduledAttendance) && empty($dailyRow['penalty_shift_not_ended'])
+                && !$manualAttendance && isset($typeMap['ALPHA'])) {
                 $eventQueue[] = ['code' => 'ALPHA', 'reason' => 'Tidak hadir pada jadwal kerja', 'points' => (float)($typeMap['ALPHA']['default_points_deducted'] ?? 10)];
             }
 
@@ -7485,12 +7681,15 @@ class Payroll_model extends CI_Model
                 $eventQueue[] = ['code' => 'ABSENT_PH', 'reason' => 'Tidak hadir pada shift PH yang sudah dijadwalkan', 'points' => (float)($typeMap['ABSENT_PH']['default_points_deducted'] ?? 5)];
             }
 
-            if (in_array($sourceType, ['MANUAL', 'PENDING_APPROVAL'], true) && isset($typeMap['MANUAL_ATTENDANCE'])) {
+            if ($manualAttendance && isset($typeMap['MANUAL_ATTENDANCE'])
+                && ($missingScheduledAttendance || in_array($status, $bonusEligibleStatuses, true))) {
                 $eventQueue[] = [
                     'code' => 'MANUAL_ATTENDANCE',
-                    'reason' => $sourceType === 'PENDING_APPROVAL'
+                    'reason' => $hasApprovedAttendanceRequest
+                        ? 'Pengajuan koreksi absensi disetujui; menggantikan penalti bolos'
+                        : ($sourceType === 'PENDING_APPROVAL'
                         ? 'Absensi masuk lewat jalur pending approval / revisi manual dan perlu dicermati'
-                        : 'Absensi masuk lewat jalur manual dan perlu dicermati',
+                        : 'Absensi masuk lewat jalur manual dan perlu dicermati'),
                     'points' => (float)($typeMap['MANUAL_ATTENDANCE']['default_points_deducted'] ?? 2),
                 ];
             }
@@ -8782,6 +8981,79 @@ class Payroll_model extends CI_Model
             'failed_rows' => $failed,
             'skipped_rows' => $skipped,
         ];
+    }
+
+    public function sync_bonus_template_period(int $templateId, string $period, int $actorUserId = 0): array
+    {
+        @set_time_limit(300);
+        if ($templateId <= 0 || !preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $period)
+            || !$this->db->table_exists('pay_bonus_target_template_link')
+            || !$this->db->table_exists('fin_target_plan')
+            || !$this->db->table_exists('pay_bonus_rule')
+            || !$this->db->table_exists('pay_bonus_config')
+            || !$this->db->table_exists('pay_bonus_pool_daily')) {
+            return ['ok' => false, 'message' => 'Sinkronisasi bonus template belum siap.'];
+        }
+
+        $rules = $this->db->select('DISTINCT r.id', false)
+            ->from('pay_bonus_target_template_link l')
+            ->join('pay_bonus_rule r', 'r.id=l.rule_id AND r.is_active=1', 'inner', false)
+            ->join('pay_bonus_config c', 'c.id=r.config_id AND c.status="ACTIVE"', 'inner', false)
+            ->where('l.template_id', $templateId)
+            ->where('l.target_scope', 'DAILY')
+            ->where('EXISTS (SELECT 1 FROM pay_bonus_target_template_link ml WHERE ml.rule_id=r.id AND ml.template_id=l.template_id AND ml.target_scope="MONTHLY")', null, false)
+            ->get()->result_array();
+        if (!$rules) {
+            return ['ok' => true, 'message' => 'Tidak ada rule bonus aktif yang tertaut lengkap ke template ini.'];
+        }
+
+        $monthStart = $period . '-01';
+        $today = date('Y-m-d');
+        $monthEnd = min(date('Y-m-t', strtotime($monthStart)), $today);
+        if ($monthStart > $monthEnd) {
+            return ['ok' => true, 'message' => 'Target bulan mendatang tersimpan; pool pegawai dapat digenerate dari /payroll/bonus setelah tanggal dan data operasional tersedia.'];
+        }
+
+        $plans = $this->db->select('id,target_date')
+            ->from('fin_target_plan')
+            ->where('template_id', $templateId)
+            ->where('template_period', $period)
+            ->where('target_scope', 'DAILY')
+            ->where('status', 'ACTIVE')
+            ->where('target_date >=', $monthStart)
+            ->where('target_date <=', $monthEnd)
+            ->order_by('target_date', 'ASC')->get()->result_array();
+        if (!$plans) {
+            return ['ok' => true, 'message' => 'Belum ada target harian aktif sampai hari ini untuk dibuatkan draft bonus.'];
+        }
+
+        $created = 0;
+        $existing = 0;
+        $failed = [];
+        foreach ($rules as $ruleRow) {
+            $ruleId = (int)$ruleRow['id'];
+            foreach ($plans as $plan) {
+                $bonusDate = (string)$plan['target_date'];
+                $poolExists = $this->db->from('pay_bonus_pool_daily')
+                    ->where('rule_id', $ruleId)->where('bonus_date', $bonusDate)
+                    ->where('approval_status <>', 'VOID')->count_all_results() > 0;
+                if ($poolExists) {
+                    $existing++;
+                    continue;
+                }
+                $result = $this->generate_bonus_pool_daily($bonusDate, $ruleId, $actorUserId, (int)$plan['id']);
+                if (!empty($result['ok'])) {
+                    $created++;
+                } else {
+                    $failed[] = $bonusDate . ': ' . (string)($result['message'] ?? 'gagal');
+                }
+            }
+        }
+
+        $message = $created . ' draft bonus pegawai dibuat otomatis';
+        if ($existing > 0) $message .= ', ' . $existing . ' pool yang sudah ada dipertahankan';
+        if ($failed) $message .= '; gagal: ' . implode(' | ', array_slice($failed, 0, 3));
+        return ['ok' => empty($failed), 'message' => $message . '.'];
     }
 
     public function sync_bonus_auto_penalties_bulk(string $dateStart, string $dateEnd, int $employeeId = 0, int $actorUserId = 0, int $ruleId = 0): array

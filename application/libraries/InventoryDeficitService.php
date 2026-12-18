@@ -39,22 +39,17 @@ class InventoryDeficitService
         if (!($data['ok'] ?? false)) {
             return $data;
         }
+        $matchAllProfiles = !empty($identity['match_all_profiles']) && $data['stock_domain'] === 'MATERIAL';
+        [$identitySql, $identityParams] = $this->deficitIdentityPredicate($data, $matchAllProfiles);
+        $indexHint = $matchAllProfiles ? '' : ' FORCE INDEX (idx_inv_stock_deficit_identity)';
         $rows = $this->ci->db->query(
             'SELECT id, deficit_date, requested_qty, issued_qty, settled_qty, qty_remaining, estimated_unit_cost
-             FROM inv_stock_deficit FORCE INDEX (idx_inv_stock_deficit_identity)
-             WHERE stock_domain = ? AND location_scope = ? AND division_id <=> ?
-               AND destination_type <=> ? AND item_id <=> ? AND material_id <=> ?
-               AND component_id <=> ? AND buy_uom_id <=> ? AND content_uom_id <=> ?
-               AND profile_key <=> ? AND deficit_date <= ? AND status = "OPEN"
+             FROM inv_stock_deficit' . $indexHint . '
+             WHERE ' . $identitySql . ' AND deficit_date <= ? AND status = "OPEN"
                AND qty_remaining > 0.0001
              ORDER BY deficit_date ASC, id ASC
              FOR UPDATE',
-            [
-                $data['stock_domain'], $data['location_scope'], $data['division_id'],
-                $data['destination_type'], $data['item_id'], $data['material_id'],
-                $data['component_id'], $data['buy_uom_id'], $data['content_uom_id'],
-                $data['profile_key'], $data['deficit_date'],
-            ]
+            array_merge($identityParams, [$data['deficit_date']])
         );
         if ($rows === false) {
             return ['ok' => false, 'message' => 'Gagal memeriksa defisit inbound.'];
@@ -65,6 +60,7 @@ class InventoryDeficitService
             $deficit['label'] = $label;
         }
         unset($deficit);
+        $data['match_all_profiles'] = $matchAllProfiles;
         return ['ok' => true, 'deficits' => $deficits, 'identity_key' => $this->inboundIdentityKey($data)];
     }
 
@@ -76,11 +72,16 @@ class InventoryDeficitService
         if (!($data['ok'] ?? false)) {
             return '';
         }
+        $matchAllProfiles = !empty($identity['match_all_profiles']) && $data['stock_domain'] === 'MATERIAL';
         return hash('sha256', implode('|', [
             $data['stock_domain'], $data['location_scope'], $data['division_id'] ?? 0,
-            $data['destination_type'] ?? '', $data['item_id'] ?? 0, $data['material_id'] ?? 0,
-            $data['component_id'] ?? 0, $data['buy_uom_id'] ?? 0, $data['content_uom_id'] ?? 0,
-            $data['profile_key'] ?? '',
+            $data['destination_type'] ?? '',
+            $matchAllProfiles ? ($data['material_id'] ?? ('ITEM:' . ($data['item_id'] ?? 0))) : ($data['item_id'] ?? 0),
+            $matchAllProfiles ? 'ALL_PROFILES' : ($data['material_id'] ?? 0),
+            $data['component_id'] ?? 0,
+            $matchAllProfiles ? 'ANY_BUY_UOM' : ($data['buy_uom_id'] ?? 0),
+            $data['content_uom_id'] ?? 0,
+            $matchAllProfiles ? 'ALL_PROFILES' : ($data['profile_key'] ?? ''),
         ]));
     }
 
@@ -204,37 +205,19 @@ class InventoryDeficitService
         // Settlement touches both operational deficit data and (when ready)
         // the financial HPP correction. Keep the two writes atomic.
         $db->trans_begin();
+        $matchAllProfiles = !empty($payload['match_all_profiles']) && $data['stock_domain'] === 'MATERIAL';
+        [$identitySql, $identityParams] = $this->deficitIdentityPredicate($data, $matchAllProfiles);
+        $indexHint = $matchAllProfiles ? '' : ' FORCE INDEX (idx_inv_stock_deficit_identity)';
         $query = $db->query(
             'SELECT *
-             FROM inv_stock_deficit
-             WHERE stock_domain = ?
-               AND location_scope = ?
-               AND division_id <=> ?
-               AND destination_type <=> ?
-               AND item_id <=> ?
-               AND material_id <=> ?
-               AND component_id <=> ?
-               AND buy_uom_id <=> ?
-               AND content_uom_id <=> ?
-               AND profile_key <=> ?
+             FROM inv_stock_deficit' . $indexHint . '
+             WHERE ' . $identitySql . '
                AND deficit_date <= ?
                AND status = "OPEN"
                AND qty_remaining > 0.0001
              ORDER BY deficit_date ASC, id ASC
              FOR UPDATE',
-            [
-                $data['stock_domain'],
-                $data['location_scope'],
-                $data['division_id'],
-                $data['destination_type'],
-                $data['item_id'],
-                $data['material_id'],
-                $data['component_id'],
-                $data['buy_uom_id'],
-                $data['content_uom_id'],
-                $data['profile_key'],
-                $data['deficit_date'],
-            ]
+            array_merge($identityParams, [$data['deficit_date']])
         );
         $rows = $query->result_array();
         $settled = 0.0;
@@ -500,6 +483,36 @@ class InventoryDeficitService
             'notes' => $this->nullableString($payload['notes'] ?? null),
             'created_by' => $this->nullableInt($payload['created_by'] ?? null),
         ];
+    }
+
+    /** Material shortage settlement may cross purchase profiles, but never location, material, or content UOM. */
+    private function deficitIdentityPredicate(array $data, bool $matchAllProfiles): array
+    {
+        $sql = 'stock_domain = ? AND location_scope = ? AND division_id <=> ? AND destination_type <=> ?';
+        $params = [
+            $data['stock_domain'], $data['location_scope'], $data['division_id'], $data['destination_type'],
+        ];
+
+        if ($matchAllProfiles && $data['stock_domain'] === 'MATERIAL') {
+            if ($data['material_id'] !== null) {
+                $sql .= ' AND material_id = ?';
+                $params[] = $data['material_id'];
+            } else {
+                $sql .= ' AND item_id = ?';
+                $params[] = $data['item_id'];
+            }
+            $sql .= ' AND content_uom_id = ?';
+            $params[] = $data['content_uom_id'];
+            return [$sql, $params];
+        }
+
+        $sql .= ' AND item_id <=> ? AND material_id <=> ? AND component_id <=> ?'
+            . ' AND buy_uom_id <=> ? AND content_uom_id <=> ? AND profile_key <=> ?';
+        $params = array_merge($params, [
+            $data['item_id'], $data['material_id'], $data['component_id'],
+            $data['buy_uom_id'], $data['content_uom_id'], $data['profile_key'],
+        ]);
+        return [$sql, $params];
     }
 
     private function normalizeDate(string $value): ?string

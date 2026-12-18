@@ -1,15 +1,114 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
+require_once __DIR__ . '/Operational_message_reports.php';
+require_once __DIR__ . '/Telegram_command.php';
 
 /** Read-only report builder shared by scheduler and queue workers. */
 class TelegramReportService
 {
+    use Operational_message_reports;
     /** @var CI_Controller */
     private $ci;
 
     public function __construct()
     {
         $this->ci =& get_instance();
+    }
+
+    public function __get(string $name)
+    {
+        return $this->ci->$name;
+    }
+    public function __isset(string $name): bool
+    {
+        return isset($this->ci->$name);
+    }
+
+    public function command_report(string $command, string $date, string $chatId): string
+    {
+        if ($command === 'menu') return Telegram_command::menu();
+        if ($command === 'invalid_date') return 'Tanggal tidak valid. Contoh: /omzet 2026-10-31.';
+        if (preg_match('/^(?:input\s+)?mutasi\s+(in|out|transfer)\b/', $command)) return 'Telegram hanya untuk laporan. Input atau perubahan mutasi tidak diizinkan.';
+        $this->ci->load->model('Module_notification_model');
+        if (!$this->ci->Module_notification_model->allowed()) return 'Modul notifikasi tidak tersedia pada lisensi ini.';
+        if ($command === 'audit') return $this->audit_message($chatId);
+        if (preg_match('/^notif(?:ikasi)?\s+([a-z0-9_ -]+)$/', $command, $match)) {
+            return $this->notification_snapshot(strtoupper(str_replace([' ', '-'], '_', trim($match[1]))), $chatId);
+        }
+        $feature = 'SALES_REPORTING';
+        if (preg_match('/^(keuangan|saldo|rekening|kas|mutasi|hutang|estimasi|financial)/', $command)) $feature = 'FINANCE_ADVANCED';
+        elseif (preg_match('/absen|shift/', $command)) $feature = 'ATTENDANCE';
+        elseif (preg_match('/^(belanja|purchase|pengajuan|po|sr|hpp|harga|kenaikan)/', $command)) $feature = 'PROCUREMENT';
+        elseif (preg_match('/^(stok|stock|produk kosong|produk habis|produk out|adjustment|penyesuaian|batch|produksi|penyusutan)/', $command)) $feature = 'INVENTORY_WAREHOUSE';
+        if (empty($this->ci->feature_gate->decision($feature, ['source'=>'telegram_command'])['allowed'])) return 'Akses modul laporan tidak tersedia.';
+
+        if (strpos($command, 'produksi') === 0) return $this->notification_snapshot('COMPONENT_PRODUCTION_TODAY', $chatId, $date);
+        // Form-feed preserves explicit report boundaries in the existing multipart sender and queue text.
+        if (preg_match('/^penyusutan(?:\s+(?:hari ini|kemarin|besok|\d{4}-\d{2}-\d{2}))?$/', $command)) {
+            return implode("\f",$this->ci->Module_notification_model->shrinkage_daily_messages($date));
+        }
+        if ($command === 'upsell') {
+            if (!$this->ci->Module_notification_model->allowed('UPSELL_PRIORITY')) return 'Laporan upsell tidak tersedia.';
+            $this->ci->load->model('Upsell_model');
+            return $this->ci->Upsell_model->notification_message() ?: 'Belum ada kandidat upsell saat ini.';
+        }
+        if (preg_match('/^(hpp naik|harga naik|kenaikan hpp|kenaikan harga)/', $command)) return implode("\n\n", $this->ci->Module_notification_model->purchase_price_alert_messages($date)) ?: 'Tidak ada kenaikan HPP/harga pada tanggal ' . $date . '.';
+        $methods = [
+            '/^(produk kosong|produk habis|produk out)/'=>'buildWaEmptyProductsReport',
+            '/^(jadwal shift|shift hari ini)/'=>'buildWaShiftTodayReport',
+            '/^stok kritis/'=>'buildWaCriticalStockReport', '/^(stok|stock) miss?match/'=>'buildWaStockMismatchReport',
+            '/^(stok|stock) minus/'=>'buildWaStockMinusReport', '/^pos pending/'=>'buildWaPosPendingReport',
+            '/^kas hari ini/'=>'buildWaCashTodayReport', '/^refund/'=>'buildWaRefundTodayReport',
+            '/^void/'=>'buildWaVoidTodayReport', '/^(top produk|produk terbanyak)/'=>'buildWaTopProductReport',
+            '/^absen bolong/'=>'buildWaMissingAttendanceReport', '/^(pengajuan absen pending|absen pending)/'=>'buildWaPendingAttendanceRequestReport',
+            '/^batch gagal/'=>'buildWaBatchFailedReport', '/^(queue pos|pos queue)/'=>'buildWaPosQueueReport',
+            '/^(keuangan|saldo|rekening|kas)/'=>'buildWaFinanceSummaryReport', '/^mutasi/'=>'buildWaFinanceMutationReport',
+            '/^(hutang|po belum bayar)/'=>'buildWaUnpaidPurchaseReport',
+        ];
+        foreach ($methods as $pattern=>$method) if (preg_match($pattern, $command)) return $this->report_text($this->$method($date));
+        if (preg_match('/^stok(?:\s+(bahan\s*baku|bahan|material|component|komponen))?\s+(.+)$/u', $command, $match)) {
+            $scope = strtolower(trim($match[1] ?? ''));
+            return $this->buildWaNamedStockReport(trim($match[2]), in_array($scope,['bahan baku','bahan','material'],true)?'MATERIAL':(in_array($scope,['component','komponen'],true)?'COMPONENT':''));
+        }
+        if (preg_match('/^(estimasi|financial estimation)/', $command)) return $this->report_text($this->buildWaFinancialEstimationReport($command,$date));
+        $type = null;
+        if (strpos($command, 'omzet') === 0) $type='OMZET_TODAY';
+        elseif (preg_match('/^(belanja|purchase)/',$command)) $type='PURCHASE_TODAY';
+        elseif (preg_match('/^(adjustment|penyesuaian)/',$command)) $type='ADJUSTMENT_TODAY';
+        elseif (preg_match('/^(pengajuan|po|sr)/',$command)) {
+            $po=(bool)preg_match('/\bpo\b/',$command);$sr=(bool)preg_match('/\bsr\b/',$command);
+            $type=$po&&!$sr?'PO_TODAY':($sr&&!$po?'SR_TODAY':'PO_SR_TODAY');
+        }
+        return $type ? $this->report_text($this->buildWaDynamicReport($type,$date)) : 'Perintah belum dikenali. Ketik /menu.';
+    }
+
+    private function report_text(array $report): string
+    {
+        return trim((string)($report['title'] ?? '') . "\n\n" . (string)($report['body'] ?? ''));
+    }
+
+    private function notification_snapshot(string $event, string $chatId, ?string $date = null): string
+    {
+        if (!isset(Module_notification::events('TELEGRAM')[$event]) || !$this->ci->Module_notification_model->allowed($event)) return 'Jenis notifikasi tidak tersedia. Ketik /menu.';
+        $from = ($date ?: date('Y-m-01')) . ' 00:00:00';
+        $until = $date ? date('Y-m-d', strtotime($date . ' +1 day')) . ' 00:00:00' : date('Y-m-d H:i:s');
+        $row = $this->ci->db->select('message_text,created_at,status')->from('app_notification_queue')
+            ->where('channel','TELEGRAM')->where('destination',$chatId)->where('event_code',$event)
+            ->where('created_at >=',$from)->where('created_at <',$until)->where_in('status',['SENT','PENDING'])
+            ->not_like('message_text','[UJI NOTIFIKASI]','after')->order_by('id','DESC')->limit(1)->get()->row_array();
+        return $row ? 'Snapshot ' . $row['created_at'] . ' WIB [' . $row['status'] . "]\n" . $row['message_text'] : 'Belum ada snapshot ' . $event . ' untuk chat ini pada periode tersebut. Periksa tujuan dan jadwal di Notification Center; ini bukan pernyataan bahwa tidak ada masalah.';
+    }
+
+    private function audit_message(string $chatId): string
+    {
+        $rows = $this->ci->db->select('status,COUNT(*) total',false)->from('app_notification_queue')
+            ->where('channel','TELEGRAM')->where('destination',$chatId)->where('created_at >=',date('Y-m-d').' 00:00:00')
+            ->group_by('status')->get()->result_array();
+        $lines=['Audit pengiriman Telegram hari ini', 'Hanya tujuan chat ini; bukan laporan semua chat.'];
+        foreach ($rows as $row) $lines[]=$row['status'].': '.$row['total'];
+        if (!$rows) $lines[]='Belum ada notifikasi dalam antrean hari ini.';
+        $lines[]='Detail: https://core.namuacoffee.com/notification-center (perlu login).';
+        return implode("\n",$lines);
     }
 
     public function build(string $reportType, string $date): string
@@ -22,9 +121,9 @@ class TelegramReportService
             case 'MENU':
                 return $this->menu_message();
             case 'OMZET_TODAY':
-                return $this->omzet_message($date);
+                return $this->report_text($this->buildWaDynamicReport('OMZET_TODAY', $date));
             case 'PURCHASE_TODAY':
-                return $this->purchase_message($date);
+                return $this->report_text($this->buildWaDynamicReport('PURCHASE_TODAY', $date));
             default:
                 return 'Tipe laporan Telegram tidak dikenali.';
         }
@@ -32,55 +131,9 @@ class TelegramReportService
 
     public function menu_message(): string
     {
-        return "Menu Finance Bot\n"
-            . "/menu - daftar perintah\n"
-            . "/omzet - ringkasan omzet hari ini\n"
-            . "/belanja - ringkasan belanja hari ini";
+        return Telegram_command::menu();
     }
 
-    private function omzet_message(string $date): string
-    {
-        if (!$this->ci->db->table_exists('pos_payment') && !$this->ci->db->table_exists('pos_refund')) {
-            return 'Omzet ' . $this->date_label($date) . "\nData POS belum tersedia.";
-        }
-
-        $start = $date . ' 00:00:00';
-        $end = date('Y-m-d H:i:s', strtotime($date . ' +1 day'));
-        $receipt = ['gross_receipt' => 0, 'transaction_count' => 0];
-        if ($this->ci->db->table_exists('pos_payment')) {
-            $receipt = $this->ci->db
-                ->select('COALESCE(SUM(net_amount),0) AS gross_receipt, COUNT(*) AS transaction_count', false)
-                ->from('pos_payment')
-                ->where('payment_status', 'PAID')
-                ->where_in('payment_type', ['FINAL', 'DEPOSIT'])
-                ->where('COALESCE(paid_at, created_at) >= ' . $this->ci->db->escape($start), null, false)
-                ->where('COALESCE(paid_at, created_at) < ' . $this->ci->db->escape($end), null, false)
-                ->get()->row_array() ?: $receipt;
-        }
-
-        $refundTotal = 0.0;
-        if ($this->ci->db->table_exists('pos_refund')) {
-            $refund = $this->ci->db
-                ->select('COALESCE(SUM(refund_amount),0) AS total', false)
-                ->from('pos_refund')
-                ->where('refund_status', 'POSTED')
-                ->where('refunded_at >=', $start)
-                ->where('refunded_at <', $end)
-                ->get()->row_array() ?: [];
-            $refundTotal = (float)($refund['total'] ?? 0);
-        }
-
-        $grossReceipt = (float)($receipt['gross_receipt'] ?? 0);
-        return implode("\n", [
-            'Omzet ' . $this->date_label($date),
-            'Gross receipt: ' . $this->money($grossReceipt),
-            'Refund: ' . $this->money($refundTotal),
-            'Net: ' . $this->money($grossReceipt - $refundTotal),
-            'Jumlah transaksi: ' . number_format((int)($receipt['transaction_count'] ?? 0), 0, ',', '.'),
-        ]);
-    }
-
-    /** Pure DB-free mirror of the receipt/refund date contract for fixtures. */
     public static function summarize_omzet_fixture(array $payments, array $refunds, string $date): array
     {
         $grossReceipt = 0.0;
@@ -111,56 +164,6 @@ class TelegramReportService
         ];
     }
 
-    private function purchase_message(string $date): string
-    {
-        if (!$this->ci->db->table_exists('pur_purchase_order')) {
-            return 'Belanja ' . $this->date_label($date) . "\nData purchase order belum tersedia.";
-        }
 
-        $summary = $this->ci->db
-            ->select('COUNT(*) AS po_count, COALESCE(SUM(grand_total),0) AS total', false)
-            ->select("COALESCE(SUM(CASE WHEN status = 'PAID' THEN grand_total ELSE 0 END),0) AS paid_total", false)
-            ->select("COALESCE(SUM(CASE WHEN status <> 'PAID' THEN grand_total ELSE 0 END),0) AS unpaid_total", false)
-            ->from('pur_purchase_order')
-            ->where('request_date', $date)
-            ->where('status !=', 'VOID')
-            ->get()->row_array() ?: [];
 
-        $rows = $this->ci->db
-            ->select('po_no, status, grand_total')
-            ->from('pur_purchase_order')
-            ->where('request_date', $date)
-            ->where('status !=', 'VOID')
-            ->order_by('grand_total', 'DESC')
-            ->order_by('id', 'ASC')
-            ->limit(10)
-            ->get()->result_array();
-
-        $lines = [
-            'Belanja ' . $this->date_label($date),
-            'Total: ' . $this->money((float)($summary['total'] ?? 0)) . ' (' . number_format((int)($summary['po_count'] ?? 0), 0, ',', '.') . ' PO)',
-            'PAID: ' . $this->money((float)($summary['paid_total'] ?? 0)),
-            'Belum PAID: ' . $this->money((float)($summary['unpaid_total'] ?? 0)),
-        ];
-        if ($rows) {
-            $lines[] = '';
-            $lines[] = 'PO terbesar:';
-            foreach ($rows as $row) {
-                $lines[] = '- ' . (string)($row['po_no'] ?? '-') . ' [' . (string)($row['status'] ?? '-') . '] ' . $this->money((float)($row['grand_total'] ?? 0));
-            }
-        }
-
-        return implode("\n", $lines);
-    }
-
-    private function money(float $amount): string
-    {
-        return 'Rp ' . number_format($amount, 0, ',', '.');
-    }
-
-    private function date_label(string $date): string
-    {
-        $timestamp = strtotime($date);
-        return $timestamp ? date('d/m/Y', $timestamp) : $date;
-    }
 }

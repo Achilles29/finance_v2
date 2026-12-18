@@ -276,10 +276,8 @@ class PosOrderStockService
                 $orderUpdate = [
                     'stock_reversed_at' => date('Y-m-d H:i:s'),
                 ];
-                if ((string)($apply['commit_status'] ?? '') === 'REVERSED') {
-                    $orderUpdate['stock_commit_status'] = 'REVERSED';
-                }
                 $db->where('id', (int)$snapshot['header']['order_id'])->update('pos_order', $orderUpdate);
+                $this->synchronize_order_stock_status((int)$snapshot['header']['order_id']);
             }
 
             if ($db->trans_status() === false) {
@@ -299,6 +297,48 @@ class PosOrderStockService
             $db->trans_rollback();
             return ['ok' => false, 'message' => $e->getMessage()];
         }
+    }
+
+    /** Called inside the caller's transaction, with the order locked before its snapshots. */
+    public function synchronize_order_stock_status(int $orderId): string
+    {
+        $db = $this->ci->db;
+        $order = $db->query('SELECT id,status FROM pos_order WHERE id=? FOR UPDATE', [$orderId])->row_array();
+        if (!$order) throw new RuntimeException('Order tidak ditemukan saat menyelaraskan status stok.');
+        $snapshots = $db->query("SELECT s.id,s.commit_status,
+            COALESCE(SUM(GREATEST(0,l.committed_qty-l.reversed_qty)),0) remaining_qty,
+            COALESCE(SUM(CASE WHEN COALESCE(l.movement_ref_type,'NONE') IN ('','NONE')
+                AND COALESCE(l.movement_ref_id,0)=0 THEN GREATEST(0,l.committed_qty-l.reversed_qty) ELSE 0 END),0) pending_qty
+            FROM pos_stock_commit s LEFT JOIN pos_stock_commit_line l ON l.commit_id=s.id
+            WHERE s.order_id=? GROUP BY s.id,s.commit_status", [$orderId])->result_array();
+        $active = $db->query("SELECT COUNT(*) n FROM pos_order_line WHERE order_id=? AND qty>0
+            AND line_status NOT IN ('VOID','REFUNDED_FULL')", [$orderId])->row_array();
+        $status = self::aggregate_order_stock_status((string)$order['status'], $snapshots, (int)$active['n'] > 0);
+        if (!$db->where('id', $orderId)->update('pos_order', ['stock_commit_status' => $status])) {
+            throw new RuntimeException('Gagal menyelaraskan status stok order.');
+        }
+        return $status;
+    }
+
+    public static function aggregate_order_stock_status(string $orderStatus, array $snapshots, bool $hasActiveLines): string
+    {
+        if (in_array(strtoupper($orderStatus), ['VOID','REFUND_FULL','REFUNDED_FULL'], true)) return 'REVERSED';
+        $pendingStatuses = [];
+        $hasPosted = false;
+        foreach ($snapshots as $snapshot) {
+            $status = strtoupper((string)($snapshot['commit_status'] ?? 'DRAFT'));
+            if (in_array($status, ['REVERSED','VOID'], true) || (float)($snapshot['remaining_qty'] ?? 0) <= 0.0001) continue;
+            if ((float)($snapshot['pending_qty'] ?? 0) > 0.0001) $pendingStatuses[] = $status;
+            else $hasPosted = true;
+        }
+        foreach (['PROCESSING','QUEUED','FAILED'] as $status) {
+            if (in_array($status, $pendingStatuses, true)) return $status;
+        }
+        if ($pendingStatuses) return 'PENDING';
+        if ($hasPosted) return 'POSTED';
+        // An open order may still accept items after all earlier items were cancelled.
+        if ($hasActiveLines) return $snapshots ? 'PENDING' : 'NOT_REQUIRED';
+        return 'REVERSED';
     }
 
     public function audit_cross_division_commit_snapshot(int $commitId, array $filters = []): array

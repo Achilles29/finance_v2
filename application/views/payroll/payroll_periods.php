@@ -7,6 +7,17 @@ $periodBreakdownRows = $period_breakdown_rows ?? [];
 $periodAudit = $period_audit ?? null;
 $periodDetailId = (int)($period_detail_id ?? 0);
 $detailTabDefault = $periodDetailId > 0 ? 'audit' : 'periods';
+$summaryTotals = array_fill(0, 7, ['cents' => 0, 'count' => 0]);
+$breakdownTotals = array_fill(0, 15, ['cents' => 0, 'count' => 0]);
+// Sum the displayed two-decimal values, excluding unavailable contract snapshots.
+$addTotals = static function (array &$totals, array $values): void {
+    foreach ($values as $index => $value) {
+        if ($value !== null) {
+            $totals[$index]['cents'] += (int)round((float)$value * 100);
+            $totals[$index]['count']++;
+        }
+    }
+};
 
 $buildQuery = static function ($overrides = []) use ($periodFilters, $periodPg) {
     $base = [
@@ -17,6 +28,11 @@ $buildQuery = static function ($overrides = []) use ($periodFilters, $periodPg) 
     return http_build_query(array_merge($base, $overrides));
 };
 ?>
+
+<style>
+  .payroll-column-totals > tr > * { background: #f5e9df; color: #432b25; border-top: 2px solid #925047; font-weight: 700; white-space: nowrap; }
+  .payroll-column-totals small { display: block; color: #654c43; font-weight: 400; }
+</style>
 
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
   <div>
@@ -98,6 +114,12 @@ $this->load->view('layout/_workspace_tabs', get_defined_vars());
             </tr>
             <?php endforeach; endif; ?>
           </tbody>
+          <tfoot class="payroll-column-totals"><tr>
+            <th colspan="2" scope="row">Total halaman ini</th>
+            <td class="text-end"><?php echo (int)array_sum(array_column($periodRows, 'employee_count')); ?></td>
+            <td class="text-end"><?php echo number_format(array_sum(array_map(static function ($row) { return (int)round((float)($row['net_pay_total'] ?? 0) * 100); }, $periodRows)) / 100, 2, ',', '.'); ?></td>
+            <td></td>
+          </tr></tfoot>
         </table>
       </div>
     </div>
@@ -301,6 +323,7 @@ $this->load->view('layout/_workspace_tabs', get_defined_vars());
           $contractDiffClass = $contractDiff === null
             ? 'text-muted'
             : (abs($contractDiff) <= 0.009 ? 'text-success' : ($contractDiff < 0 ? 'text-danger' : 'text-primary'));
+          $addTotals($summaryTotals, [(float)($r['gross_pay'] ?? 0), $contractFixed, $fixedActual, $contractDiff, $roundingDiff, $payrollNet, $guardDiff]);
         ?>
           <tr>
             <td><?php echo html_escape((string)($r['employee_name_snapshot'] ?? '-')); ?><div class="small text-muted"><?php echo html_escape((string)($r['employee_code_snapshot'] ?? '')); ?></div></td>
@@ -325,6 +348,15 @@ $this->load->view('layout/_workspace_tabs', get_defined_vars());
           </tr>
         <?php endforeach; endif; ?>
       </tbody>
+      <tfoot class="payroll-column-totals"><tr>
+        <th scope="row">Total <small><?php echo count($periodDetailRows); ?> pegawai</small></th>
+        <?php foreach ($summaryTotals as $total): ?>
+          <td class="text-end"><?php echo $total['count'] > 0 || empty($periodDetailRows) ? number_format($total['cents'] / 100, 2, ',', '.') : '-'; ?>
+            <?php if ($total['count'] < count($periodDetailRows)): ?><small><?php echo $total['count']; ?>/<?php echo count($periodDetailRows); ?> data tersedia</small><?php endif; ?>
+          </td>
+        <?php endforeach; ?>
+        <td></td>
+      </tr></tfoot>
     </table>
   </div>
 </div>
@@ -370,6 +402,7 @@ $this->load->view('layout/_workspace_tabs', get_defined_vars());
             $contractDiffClass = $contractDiff === null
               ? 'text-muted'
               : (abs($contractDiff) <= 0.009 ? 'text-success' : ($contractDiff < 0 ? 'text-danger' : 'text-primary'));
+            $addTotals($breakdownTotals, [$basic, $allowance, $meal, $overtime, $manualAdd, $grossRiil, $lateDed, $alphaDed, $manualDedOther, $cashCut, $contractFixed, $fixedActual, $contractDiff, $roundingAdj, $finalNet]);
           ?>
           <tr>
             <td><?php echo html_escape((string)($b['employee_name_snapshot'] ?? '-')); ?><div class="small text-muted"><?php echo html_escape((string)($b['employee_code_snapshot'] ?? '')); ?></div></td>
@@ -391,6 +424,14 @@ $this->load->view('layout/_workspace_tabs', get_defined_vars());
           </tr>
         <?php endforeach; endif; ?>
       </tbody>
+      <tfoot class="payroll-column-totals"><tr>
+        <th scope="row">Total <small><?php echo count($periodBreakdownRows); ?> pegawai</small></th>
+        <?php foreach ($breakdownTotals as $total): ?>
+          <td class="text-end"><?php echo $total['count'] > 0 || empty($periodBreakdownRows) ? number_format($total['cents'] / 100, 2, ',', '.') : '-'; ?>
+            <?php if ($total['count'] < count($periodBreakdownRows)): ?><small><?php echo $total['count']; ?>/<?php echo count($periodBreakdownRows); ?> data tersedia</small><?php endif; ?>
+          </td>
+        <?php endforeach; ?>
+      </tr></tfoot>
     </table>
   </div>
 </div>

@@ -1,4 +1,7 @@
-<?php $webhookUrl = trim((string)($webhook_url ?? '')); ?>
+<?php
+$webhookUrl = trim((string)($webhook_url ?? ''));
+$commandBot = trim(Telegram_config::value('FINANCE_TELEGRAM_BOT_USERNAME')) ?: 'username_bot';
+?>
 <div class="container-xxl py-3">
   <div class="d-flex justify-content-between align-items-start flex-wrap gap-2 mb-3">
     <div>
@@ -8,7 +11,8 @@
     <a class="btn btn-outline-primary" href="<?= html_escape(site_url('telegram/settings')) ?>"><i class="ri-settings-3-line me-1"></i>Buka Asisten Setup</a>
   </div>
 
-  <div class="alert alert-warning" role="alert"><strong>Gunakan hanya grup atau channel internal tepercaya.</strong> Anggota target aktif dapat menjalankan perintah laporan. Chat pribadi dan grup publik tidak didukung.</div>
+  <div class="alert alert-warning" role="alert"><strong>Gunakan hanya grup internal atau akun pribadi tepercaya.</strong> Chat pribadi harus disetujui sebagai target PRIVATE. Keanggotaan grup tidak otomatis memberi akses melalui chat pribadi. Command hanya membaca laporan, tidak membuat mutasi.</div>
+  <div class="alert alert-info"><strong>Alur operasional:</strong> pasang webhook, kirim <code>/menu@<?= html_escape($commandBot) ?></code> di grup Namua atau <code>/start</code> di chat pribadi, lalu gunakan <strong>Temukan</strong> dan setujui target yang benar. Atur pengiriman audit pada <a href="<?= html_escape(site_url('notification-center')) ?>">Notification Center</a>. Command <code>/audit</code> menunjukkan status pengiriman untuk chat ini; <code>/notif KODE</code> membaca snapshot terakhir, bukan memicu broadcast baru. Worker memeriksa antrean setiap menit.</div>
 
   <div class="card border-0 shadow-sm">
     <div class="card-header bg-transparent pb-0">

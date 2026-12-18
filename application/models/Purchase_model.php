@@ -134,6 +134,7 @@ class Purchase_model extends CI_Model
                     r.receipt_date AS movement_date,
                     COALESCE(rl.item_id, pol.item_id) AS item_id,
                     COALESCE(pol.snapshot_item_name, i.item_name, '') AS item_name,
+                    COALESCE(i.material_id, 0) AS material_id,
                     COALESCE(rl.brand_name, pol.snapshot_brand_name, pol.brand_name, '') AS brand,
                     ROUND(
                         pol.unit_price / NULLIF(
@@ -161,12 +162,15 @@ class Purchase_model extends CI_Model
                         0
                     ) AS content_per_buy,
                     d.name AS division_name,
+                    v.vendor_name AS vendor_name,
                     'PURCHASE_RECEIPT' AS source_type,
                     r.receipt_no AS source_ref
                 FROM pur_purchase_receipt_line rl
                 INNER JOIN pur_purchase_receipt r ON r.id = rl.purchase_receipt_id
                 INNER JOIN pur_purchase_order_line pol ON pol.id = rl.purchase_order_line_id
+                INNER JOIN pur_purchase_order po ON po.id = pol.purchase_order_id
                 LEFT JOIN mst_item i ON i.id = COALESCE(rl.item_id, pol.item_id)
+                LEFT JOIN mst_vendor v ON v.id = po.vendor_id
                 LEFT JOIN mst_operational_division d ON d.id = r.destination_division_id
                 LEFT JOIN mst_uom bu ON bu.id = rl.buy_uom_id
                 LEFT JOIN mst_uom cu ON cu.id = rl.content_uom_id
@@ -212,6 +216,7 @@ class Purchase_model extends CI_Model
                     {$paidDateExpr} AS movement_date,
                     pol.item_id AS item_id,
                     COALESCE(pol.snapshot_item_name, i.item_name, '') AS item_name,
+                    COALESCE(i.material_id, 0) AS material_id,
                     COALESCE(pol.snapshot_brand_name, pol.brand_name, '') AS brand,
                     ROUND(
                         pol.unit_price / NULLIF(
@@ -235,11 +240,13 @@ class Purchase_model extends CI_Model
                         0
                     ) AS content_per_buy,
                     d.name AS division_name,
+                    v.vendor_name AS vendor_name,
                     'PAID_PURCHASE_ORDER' AS source_type,
                     po.po_no AS source_ref
                 FROM pur_purchase_order_line pol
                 INNER JOIN pur_purchase_order po ON po.id = pol.purchase_order_id
                 LEFT JOIN mst_item i ON i.id = pol.item_id
+                LEFT JOIN mst_vendor v ON v.id = po.vendor_id
                 LEFT JOIN mst_operational_division d ON d.id = po.destination_division_id
                 LEFT JOIN mst_uom bu ON bu.id = pol.buy_uom_id
                 LEFT JOIN mst_uom cu ON cu.id = pol.content_uom_id
@@ -257,6 +264,7 @@ class Purchase_model extends CI_Model
                     l.movement_date,
                     l.item_id,
                     COALESCE(l.profile_name, i.item_name, '') AS item_name,
+                    COALESCE(i.material_id, 0) AS material_id,
                     COALESCE(l.profile_brand, '') AS brand,
                     l.unit_cost,
                     ROUND(l.unit_cost * COALESCE(l.profile_content_per_buy, 1), 4) AS price_per_buy,
@@ -266,6 +274,7 @@ class Purchase_model extends CI_Model
                     COALESCE(l.profile_content_uom_code, cu.code, cu.name, '') AS content_uom,
                     COALESCE(l.profile_content_per_buy, 0) AS content_per_buy,
                     d.name AS division_name,
+                    '' AS vendor_name,
                     'LEGACY_LEDGER' AS source_type,
                     l.movement_no AS source_ref
                 FROM inv_stock_movement_log l
@@ -292,6 +301,109 @@ class Purchase_model extends CI_Model
             'rows' => $rows,
             'total' => (int)($countRow['total'] ?? 0),
         ];
+    }
+
+    public function list_purchase_price_comparisons(array $filters = []): array
+    {
+        $limit = min(500, max(1, (int)($filters['limit'] ?? 25)));
+        $offset = max(0, (int)($filters['offset'] ?? 0));
+        $q = trim((string)($filters['q'] ?? ''));
+        $type = strtoupper(trim((string)($filters['type'] ?? 'ALL')));
+        $dateFrom = trim((string)($filters['date_from'] ?? $filters['since'] ?? ''));
+        $dateTo = trim((string)($filters['date_to'] ?? ''));
+        $statusFilter = strtoupper(trim((string)($filters['status'] ?? 'ALL')));
+        $sources = [];
+
+        if ($this->db->table_exists('pur_purchase_receipt') && $this->db->table_exists('pur_purchase_receipt_line') && $this->db->table_exists('pur_purchase_order_line')) {
+            $sources[] = "SELECT COALESCE(rl.item_id, pol.item_id) AS item_id, r.receipt_date AS movement_date
+                FROM pur_purchase_receipt_line rl
+                JOIN pur_purchase_receipt r ON r.id=rl.purchase_receipt_id AND r.status='POSTED'
+                JOIN pur_purchase_order_line pol ON pol.id=rl.purchase_order_line_id
+                WHERE COALESCE(rl.item_id, pol.item_id) IS NOT NULL";
+        }
+        if ($this->db->table_exists('pur_purchase_order') && $this->db->table_exists('pur_purchase_order_line')) {
+            $paidDate = 'COALESCE(po.updated_at, po.request_date)';
+            $paymentJoin = '';
+            if ($this->db->table_exists('pur_purchase_payment_plan')) {
+                $paidDate = 'COALESCE(pp.paid_date, po.updated_at, po.request_date)';
+                $paymentJoin = " LEFT JOIN (SELECT purchase_order_id, MAX(payment_date) AS paid_date FROM pur_purchase_payment_plan WHERE status='PAID' GROUP BY purchase_order_id) pp ON pp.purchase_order_id=po.id";
+            }
+            $receiptExclusion = '';
+            if ($this->db->table_exists('pur_purchase_receipt') && $this->db->table_exists('pur_purchase_receipt_line')) {
+                $receiptExclusion = " AND NOT EXISTS (SELECT 1 FROM pur_purchase_receipt_line rl JOIN pur_purchase_receipt r ON r.id=rl.purchase_receipt_id WHERE rl.purchase_order_line_id=pol.id AND r.status='POSTED')";
+            }
+            $sources[] = "SELECT pol.item_id, {$paidDate} AS movement_date FROM pur_purchase_order_line pol JOIN pur_purchase_order po ON po.id=pol.purchase_order_id{$paymentJoin} WHERE po.status='PAID' AND pol.item_id IS NOT NULL{$receiptExclusion}";
+        }
+        if ($this->db->table_exists('inv_stock_movement_log')) {
+            $sources[] = "SELECT item_id, movement_date FROM inv_stock_movement_log WHERE movement_type='PURCHASE_IN' AND receipt_line_id IS NULL AND item_id IS NOT NULL";
+        }
+        if (!$sources) return ['rows' => [], 'total' => 0];
+
+        $params = [];
+        $where = '';
+        if ($type === 'MATERIAL') $where .= ' AND COALESCE(i.is_material,0)=1';
+        elseif ($type === 'NON_MATERIAL') $where .= ' AND COALESCE(i.is_material,0)=0';
+        if ($q !== '') {
+            $where .= ' AND (i.item_name LIKE ? OR i.item_code LIKE ? OR m.material_name LIKE ?)';
+            $like = '%' . $this->db->escape_like_str($q) . '%';
+            array_push($params, $like, $like, $like);
+        }
+        $union = implode("\nUNION ALL\n", $sources);
+        $base = " FROM mst_item i JOIN ({$union}) purchases ON purchases.item_id=i.id LEFT JOIN mst_material m ON m.id=i.material_id WHERE 1=1{$where} GROUP BY i.id, i.item_name, i.item_code, i.material_id, i.is_material, m.material_name";
+        $havingParts = [];
+        $queryParams = $params;
+        if ($dateFrom !== '') { $havingParts[] = 'MAX(purchases.movement_date) >= ?'; $queryParams[] = $dateFrom . ' 00:00:00'; }
+        if ($dateTo !== '') { $havingParts[] = 'MAX(purchases.movement_date) < DATE_ADD(?, INTERVAL 1 DAY)'; $queryParams[] = $dateTo; }
+        $having = $havingParts ? ' HAVING ' . implode(' AND ', $havingParts) : '';
+        $items = $this->db->query("SELECT i.id, i.item_name, i.item_code, i.material_id, i.is_material, m.material_name, MAX(purchases.movement_date) AS latest_date{$base}{$having} ORDER BY latest_date DESC, i.item_name ASC", $queryParams)->result_array();
+
+        $rows = [];
+        foreach ($items as $item) {
+            $history = $this->get_item_price_history((int)$item['id'], 6, 0)['rows'];
+            if (!$history) continue;
+            $isMaterial = (int)($item['is_material'] ?? 0) === 1;
+            $priceField = $isMaterial ? 'unit_cost' : 'price_per_buy';
+            $validBasis = !$isMaterial || (float)($history[0]['content_per_buy'] ?? 0) > 0;
+            $latest = $validBasis ? (float)($history[0][$priceField] ?? 0) : null;
+            $previous = isset($history[1]) && (!$isMaterial || (float)($history[1]['content_per_buy'] ?? 0) > 0) ? (float)($history[1][$priceField] ?? 0) : null;
+            $previousRows = array_slice($history, 1, 5);
+            $previousPrices = [];
+            foreach ($previousRows as $previousRow) {
+                if ($isMaterial && (float)($previousRow['content_per_buy'] ?? 0) <= 0) continue;
+                $candidatePrice = (float)($previousRow[$priceField] ?? 0);
+                if ($candidatePrice > 0) $previousPrices[] = $candidatePrice;
+            }
+            $average = $previousPrices ? array_sum($previousPrices) / count($previousPrices) : null;
+            $previousChange = $validBasis && $previous !== null && $previous > 0 ? (($latest - $previous) / $previous) * 100 : null;
+            $averageChange = $validBasis && $average !== null && $average > 0 ? (($latest - $average) / $average) * 100 : null;
+            $change = $previousChange === null ? $averageChange : ($averageChange === null ? $previousChange : max($previousChange, $averageChange));
+            $item['price_basis'] = $isMaterial ? 'HPP / satuan isi' : 'Harga / satuan beli';
+            $item['price_unit'] = $isMaterial ? (string)($history[0]['content_uom'] ?? '') : (string)($history[0]['buy_uom'] ?? '');
+            $item['latest_price'] = $latest;
+            $item['previous_price'] = $previous;
+            $item['previous_date'] = $history[1]['movement_date'] ?? null;
+            $item['previous_vendor_name'] = $history[1]['vendor_name'] ?? '';
+            $item['average_previous_5'] = $average;
+            $item['previous_purchase_count'] = count($previousPrices);
+            $item['previous_change_percent'] = $previousChange;
+            $item['average_change_percent'] = $averageChange;
+            $item['change_percent'] = $change;
+            $item['change_status'] = !$validBasis ? 'MISSING_BASIS' : ($change !== null && $change >= 25 ? 'DRASTIC' : ($change !== null && $change >= 10 ? 'ATTENTION' : ($change !== null && $change > 0 ? 'INCREASE' : 'NORMAL')));
+            $item['vendor_name'] = (string)($history[0]['vendor_name'] ?? '');
+            $item['division_name'] = (string)($history[0]['division_name'] ?? '');
+            $item['latest_source_ref'] = (string)($history[0]['source_ref'] ?? '');
+            $rows[] = $item;
+        }
+        if (in_array($statusFilter, ['INCREASE', 'ATTENTION', 'DRASTIC', 'NORMAL', 'MISSING_BASIS'], true)) {
+            $rows = array_values(array_filter($rows, static fn(array $row): bool => ($row['change_status'] ?? '') === $statusFilter));
+        }
+        usort($rows, static function (array $a, array $b): int {
+            $dateCompare = strcmp((string)($b['latest_date'] ?? ''), (string)($a['latest_date'] ?? ''));
+            return $dateCompare !== 0 ? $dateCompare : strcasecmp((string)($a['item_name'] ?? ''), (string)($b['item_name'] ?? ''));
+        });
+        $total = count($rows);
+        $rows = array_slice($rows, $offset, $limit);
+        return ['rows' => $rows, 'total' => $total];
     }
 
     public function get_purchase_order_filtered_summary(string $q, string $status, string $dateStart, string $dateEnd): array
@@ -26887,5 +26999,264 @@ class Purchase_model extends CI_Model
             $this->db->limit($limit);
         }
         return $this->db->get()->result_array();
+    }
+
+    public function purchase_database_rows(array $filters = [], int $limit = 50, int $offset = 0): array
+    {
+        $this->db->query('SET SESSION group_concat_max_len = 65535');
+        $validCurrentPrice = "(COALESCE(c.last_unit_price,c.standard_price,0) > 0 AND (c.last_purchase_order_id IS NULL OR EXISTS (
+            SELECT 1 FROM pur_purchase_order current_valid_po
+            WHERE current_valid_po.id = c.last_purchase_order_id
+              AND current_valid_po.status IN ('PAID','RECEIVED','PARTIAL_RECEIVED')
+        )))";
+        $validNewerPrice = "(COALESCE(newer.last_unit_price,newer.standard_price,0) > 0 AND (newer.last_purchase_order_id IS NULL OR EXISTS (
+            SELECT 1 FROM pur_purchase_order newer_valid_po
+            WHERE newer_valid_po.id = newer.last_purchase_order_id
+              AND newer_valid_po.status IN ('PAID','RECEIVED','PARTIAL_RECEIVED')
+        )))";
+        $where = ['c.is_active = 1', "NOT EXISTS (
+            SELECT 1 FROM mst_purchase_catalog newer
+            WHERE newer.is_active = 1
+              AND ((c.item_id IS NOT NULL AND c.item_id > 0 AND newer.item_id = c.item_id)
+                OR ((c.item_id IS NULL OR c.item_id = 0) AND c.material_id IS NOT NULL AND c.material_id > 0
+                    AND (newer.item_id IS NULL OR newer.item_id = 0) AND newer.material_id = c.material_id)
+                OR ((c.item_id IS NULL OR c.item_id = 0) AND (c.material_id IS NULL OR c.material_id = 0) AND newer.id = c.id))
+              AND (CASE WHEN {$validNewerPrice} THEN 1 ELSE 0 END > CASE WHEN {$validCurrentPrice} THEN 1 ELSE 0 END
+                OR (CASE WHEN {$validNewerPrice} THEN 1 ELSE 0 END = CASE WHEN {$validCurrentPrice} THEN 1 ELSE 0 END
+                    AND (COALESCE(newer.last_purchase_date,'1000-01-01') > COALESCE(c.last_purchase_date,'1000-01-01')
+                      OR (COALESCE(newer.last_purchase_date,'1000-01-01') = COALESCE(c.last_purchase_date,'1000-01-01') AND COALESCE(newer.updated_at,'1000-01-01 00:00:00') > COALESCE(c.updated_at,'1000-01-01 00:00:00'))
+                      OR (COALESCE(newer.last_purchase_date,'1000-01-01') = COALESCE(c.last_purchase_date,'1000-01-01') AND COALESCE(newer.updated_at,'1000-01-01 00:00:00') = COALESCE(c.updated_at,'1000-01-01 00:00:00') AND newer.id > c.id))))
+        )"];
+        $params = [];
+        $divisionId = max(0, (int)($filters['division_id'] ?? 0));
+        if ($divisionId > 0) {
+            $where[] = "(po.destination_division_id = ? OR EXISTS (
+                SELECT 1 FROM inv_stock_movement_log division_use
+                WHERE division_use.movement_scope = 'DIVISION' AND division_use.movement_type = 'USAGE_OUT'
+                  AND division_use.division_id = ?
+                  AND ((c.item_id > 0 AND division_use.item_id = c.item_id)
+                    OR (COALESCE(c.material_id,i.material_id) > 0 AND division_use.material_id = COALESCE(c.material_id,i.material_id)))
+            ) OR EXISTS (
+                SELECT 1 FROM pur_store_request sr_filter
+                INNER JOIN pur_store_request_fulfillment srf_filter ON srf_filter.store_request_id = sr_filter.id AND srf_filter.status = 'POSTED'
+                INNER JOIN pur_store_request_fulfillment_line srfl_filter ON srfl_filter.fulfillment_id = srf_filter.id
+                INNER JOIN pur_store_request_line srl_filter ON srl_filter.id = srfl_filter.store_request_line_id
+                WHERE sr_filter.request_division_id = ?
+                  AND ((c.item_id > 0 AND COALESCE(srfl_filter.item_id,srl_filter.item_id) = c.item_id)
+                    OR (COALESCE(c.material_id,i.material_id) > 0 AND COALESCE(srfl_filter.material_id,srl_filter.material_id) = COALESCE(c.material_id,i.material_id)))
+            ))";
+            array_push($params, $divisionId, $divisionId, $divisionId);
+        }
+        if (!empty($filters['online_only'])) $where[] = 'c.online_eligible = 1';
+        $q = trim((string)($filters['q'] ?? ''));
+        if ($q !== '') {
+            $where[] = '(c.catalog_name LIKE ? OR c.brand_name LIKE ? OR i.item_code LIKE ? OR m.material_name LIKE ?)';
+            $like = '%' . $this->db->escape_like_str($q) . '%';
+            array_push($params, $like, $like, $like, $like);
+        }
+        $from = " FROM mst_purchase_catalog c
+            LEFT JOIN mst_item i ON i.id = c.item_id
+            LEFT JOIN mst_material m ON m.id = COALESCE(c.material_id, i.material_id)
+            LEFT JOIN mst_uom bu ON bu.id = c.buy_uom_id
+            LEFT JOIN mst_uom cu ON cu.id = c.content_uom_id
+            LEFT JOIN pur_purchase_order po ON po.id = c.last_purchase_order_id
+            LEFT JOIN pur_purchase_order_line last_pol ON last_pol.id = c.last_purchase_line_id
+            LEFT JOIN mst_operational_division purchase_division ON purchase_division.id = po.destination_division_id
+            LEFT JOIN mst_vendor current_vendor ON current_vendor.id = COALESCE(po.vendor_id, (
+                SELECT cv.vendor_id FROM mst_purchase_catalog_vendor cv
+                WHERE cv.catalog_id = c.id AND cv.is_active = 1
+                ORDER BY cv.last_purchase_date DESC, cv.last_purchase_order_id DESC, cv.id DESC LIMIT 1
+            ))
+            LEFT JOIN (
+                SELECT catalog_id, COUNT(*) AS offer_count,
+                    MIN((price + shipping_fee) / NULLIF(package_content_qty, 0)) AS lowest_unit_price,
+                    GROUP_CONCAT(CONCAT(shop_name, ' | ', CAST(price AS CHAR), ' | ', CAST(shipping_fee AS CHAR), ' | ', CAST(package_content_qty AS CHAR), ' | ', product_url) ORDER BY updated_at DESC, id DESC SEPARATOR '\n') AS offer_links
+                FROM pur_purchase_online_offer WHERE is_active = 1 GROUP BY catalog_id
+            ) offers ON offers.catalog_id = c.id
+            WHERE " . implode(' AND ', $where);
+        $count = $this->db->query('SELECT COUNT(*) AS total' . $from, $params)->row_array();
+        $sql = "SELECT c.id AS catalog_id,c.item_id,COALESCE(c.material_id,i.material_id) AS material_id,c.catalog_name,c.brand_name,c.line_description,c.line_kind,
+                    COALESCE(NULLIF(m.material_name,''),NULLIF(i.item_name,''),c.catalog_name) AS profile_item_name,
+                    c.content_per_buy,c.last_unit_price,c.standard_price,c.last_purchase_date,c.online_eligible,
+                    COALESCE(bu.code,bu.name,'-') AS buy_uom,COALESCE(cu.code,cu.name,'') AS content_uom,
+                    current_vendor.vendor_name,current_vendor.id AS vendor_id,
+                    CASE
+                      WHEN po.destination_type IN ('GUDANG','WAREHOUSE') THEN COALESCE((
+                        SELECT COALESCE(sr_division.name, NULLIF(sr.destination_type,''))
+                        FROM pur_store_request sr
+                        INNER JOIN pur_store_request_fulfillment srf ON srf.store_request_id = sr.id AND srf.status = 'POSTED'
+                        INNER JOIN pur_store_request_fulfillment_line srfl ON srfl.fulfillment_id = srf.id
+                        INNER JOIN pur_store_request_line srl ON srl.id = srfl.store_request_line_id
+                        LEFT JOIN mst_operational_division sr_division ON sr_division.id = sr.request_division_id
+                        WHERE ((c.item_id > 0 AND COALESCE(srfl.item_id,srl.item_id) = c.item_id)
+                          OR (COALESCE(c.material_id,i.material_id) > 0 AND COALESCE(srfl.material_id,srl.material_id) = COALESCE(c.material_id,i.material_id)))
+                        ORDER BY srf.fulfillment_date DESC,srf.id DESC LIMIT 1
+                      ), 'GUDANG')
+                      WHEN po.destination_division_id IS NOT NULL THEN purchase_division.name
+                      WHEN po.destination_type IS NOT NULL AND po.destination_type NOT IN ('','OTHER') THEN po.destination_type
+                      ELSE COALESCE((
+                        SELECT COALESCE(sr_division.name,NULLIF(sr.destination_type,''))
+                        FROM pur_store_request sr
+                        INNER JOIN pur_store_request_fulfillment srf ON srf.store_request_id=sr.id AND srf.status='POSTED'
+                        INNER JOIN pur_store_request_fulfillment_line srfl ON srfl.fulfillment_id=srf.id
+                        INNER JOIN pur_store_request_line srl ON srl.id=srfl.store_request_line_id
+                        LEFT JOIN mst_operational_division sr_division ON sr_division.id=sr.request_division_id
+                        WHERE ((c.item_id>0 AND COALESCE(srfl.item_id,srl.item_id)=c.item_id)
+                          OR (COALESCE(c.material_id,i.material_id)>0 AND COALESCE(srfl.material_id,srl.material_id)=COALESCE(c.material_id,i.material_id)))
+                        ORDER BY srf.fulfillment_date DESC,srf.id DESC LIMIT 1
+                      ),(
+                        SELECT used_division.name FROM inv_stock_movement_log latest_use
+                        INNER JOIN mst_operational_division used_division ON used_division.id = latest_use.division_id
+                        WHERE latest_use.movement_scope = 'DIVISION' AND latest_use.movement_type = 'USAGE_OUT'
+                          AND ((c.item_id > 0 AND latest_use.item_id = c.item_id)
+                            OR (COALESCE(c.material_id,i.material_id) > 0 AND latest_use.material_id = COALESCE(c.material_id,i.material_id)))
+                        ORDER BY latest_use.movement_date DESC,latest_use.id DESC LIMIT 1
+                      ), '-')
+                    END AS division_update,
+                    (SELECT GROUP_CONCAT(DISTINCT user_division.id ORDER BY user_division.id SEPARATOR ',')
+                     FROM inv_stock_movement_log user_movement
+                     INNER JOIN mst_operational_division user_division ON user_division.id = user_movement.division_id
+                     WHERE user_movement.movement_scope = 'DIVISION' AND user_movement.movement_type = 'USAGE_OUT'
+                       AND ((c.item_id > 0 AND user_movement.item_id = c.item_id)
+                         OR (COALESCE(c.material_id,i.material_id) > 0 AND user_movement.material_id = COALESCE(c.material_id,i.material_id)))
+                    ) AS division_user_ids_movement,
+                    (SELECT GROUP_CONCAT(DISTINCT sr_user_division.id ORDER BY sr_user_division.id SEPARATOR ',')
+                     FROM pur_store_request sr_user
+                     INNER JOIN pur_store_request_fulfillment srf_user ON srf_user.store_request_id=sr_user.id AND srf_user.status='POSTED'
+                     INNER JOIN pur_store_request_fulfillment_line srfl_user ON srfl_user.fulfillment_id=srf_user.id
+                     INNER JOIN pur_store_request_line srl_user ON srl_user.id=srfl_user.store_request_line_id
+                     INNER JOIN mst_operational_division sr_user_division ON sr_user_division.id=sr_user.request_division_id
+                     WHERE ((c.item_id>0 AND COALESCE(srfl_user.item_id,srl_user.item_id)=c.item_id)
+                       OR (COALESCE(c.material_id,i.material_id)>0 AND COALESCE(srfl_user.material_id,srl_user.material_id)=COALESCE(c.material_id,i.material_id)))
+                    ) AS division_user_ids_sr,
+                    COALESCE(offers.offer_count,0) AS offer_count,offers.lowest_unit_price,offers.offer_links,
+                    CASE WHEN {$validCurrentPrice} THEN COALESCE(c.last_unit_price,c.standard_price) ELSE NULL END AS buy_unit_price,
+                    CASE WHEN {$validCurrentPrice} AND c.content_uom_id IS NOT NULL AND c.content_per_buy > 0
+                        THEN COALESCE(c.last_unit_price,c.standard_price) / c.content_per_buy
+                        ELSE NULL END AS hpp_unit_price,
+                    CASE WHEN COALESCE(c.material_id,i.material_id) IS NOT NULL THEN 1 ELSE 0 END AS is_material,
+                    CASE WHEN {$validCurrentPrice} AND c.content_uom_id IS NOT NULL AND c.content_per_buy > 0
+                        THEN COALESCE(c.last_unit_price,c.standard_price) / c.content_per_buy
+                        WHEN {$validCurrentPrice} THEN COALESCE(c.last_unit_price,c.standard_price)
+                        ELSE NULL END AS current_unit_price
+                " . $from . " ORDER BY COALESCE(c.last_purchase_date,'1000-01-01') DESC,c.updated_at DESC,c.catalog_name ASC
+                LIMIT " . max(1, min(200, $limit)) . ' OFFSET ' . max(0, $offset);
+        $rows = $this->db->query($sql, $params)->result_array();
+        $divisionNames = [];
+        $divisionIdsByName = [];
+        foreach ($this->db->select('id,name')->from('mst_operational_division')->get()->result_array() as $division) {
+            $divisionNames[(int)$division['id']] = (string)$division['name'];
+            $divisionIdsByName[mb_strtolower(trim((string)$division['name']))] = (int)$division['id'];
+        }
+        foreach ($rows as &$row) {
+            $userIds = [];
+            foreach (['division_user_ids_movement', 'division_user_ids_sr'] as $field) {
+                foreach (explode(',', (string)($row[$field] ?? '')) as $id) {
+                    $id = (int)$id;
+                    if ($id > 0 && isset($divisionNames[$id])) $userIds[$id] = true;
+                }
+                unset($row[$field]);
+            }
+            $ids = array_keys($userIds);
+            sort($ids, SORT_NUMERIC);
+            $row['division_users'] = array_map(static fn($id) => $divisionNames[$id], $ids);
+            $row['division_update_id'] = $divisionIdsByName[mb_strtolower(trim((string)($row['division_update'] ?? '')))] ?? PHP_INT_MAX;
+            $row['master_item_id'] = (int)($row['item_id'] ?? 0) ?: (int)($row['material_id'] ?? 0);
+        }
+        unset($row);
+        return ['rows' => $rows, 'total' => (int)($count['total'] ?? 0)];
+    }
+
+    public function purchase_database_offers(int $catalogId): array
+    {
+        return $this->db->query(
+            'SELECT o.*, (o.price + o.shipping_fee) / NULLIF(o.package_content_qty,0) AS normalized_unit_price
+             FROM pur_purchase_online_offer o WHERE o.catalog_id=? ORDER BY o.is_active DESC,o.updated_at DESC,o.id DESC',
+            [$catalogId]
+        )->result_array();
+    }
+
+    public function purchase_database_catalog(int $catalogId): ?array
+    {
+        return $this->db->query(
+            "SELECT c.id,c.catalog_name,c.brand_name,c.line_description,c.line_kind,c.item_id,COALESCE(c.material_id,i.material_id) AS material_id,
+                    COALESCE(NULLIF(m.material_name,''),NULLIF(i.item_name,''),c.catalog_name) AS profile_item_name,
+                    c.content_per_buy,c.content_uom_id,COALESCE(bu.code,bu.name,'') AS buy_uom,
+                    COALESCE(cu.code,cu.name,'') AS content_uom,c.last_unit_price,c.last_purchase_date
+             FROM mst_purchase_catalog c
+             LEFT JOIN mst_item i ON i.id=c.item_id
+             LEFT JOIN mst_material m ON m.id=COALESCE(c.material_id,i.material_id)
+             LEFT JOIN mst_uom bu ON bu.id=c.buy_uom_id
+             LEFT JOIN mst_uom cu ON cu.id=c.content_uom_id
+             WHERE c.id=? AND c.is_active=1 LIMIT 1", [$catalogId]
+        )->row_array() ?: null;
+    }
+
+    public function set_purchase_online_eligible(int $catalogId, bool $eligible): bool
+    {
+        $this->db->where('id', $catalogId)->where('is_active', 1)->update('mst_purchase_catalog', ['online_eligible' => $eligible ? 1 : 0]);
+        return $this->db->affected_rows() >= 0 && $this->db->table_exists('mst_purchase_catalog');
+    }
+
+    public function apply_purchase_database_sheet_row(int $catalogId, bool $eligible, array $offers): bool
+    {
+        $catalog = $this->purchase_database_catalog($catalogId);
+        if (!$catalog) return false;
+        $existing = $this->db->select('id,product_url')->from('pur_purchase_online_offer')->where('catalog_id', $catalogId)->get()->result_array();
+        $offerIdsByUrl = [];
+        foreach ($existing as $offer) $offerIdsByUrl[(string)$offer['product_url']] = (int)$offer['id'];
+
+        $this->db->trans_begin();
+        $this->db->where('id', $catalogId)->where('is_active', 1)->update('mst_purchase_catalog', ['online_eligible' => $eligible ? 1 : 0]);
+        $this->db->where('catalog_id', $catalogId)->update('pur_purchase_online_offer', ['is_active' => 0, 'updated_at' => date('Y-m-d H:i:s')]);
+        foreach ($offers as $offer) {
+            $offerId = $offerIdsByUrl[(string)$offer['product_url']] ?? 0;
+            $saved = $this->save_purchase_online_offer(array_merge($offer, ['catalog_id' => $catalogId]), $offerId);
+            if ($saved <= 0) {
+                $this->db->trans_rollback();
+                return false;
+            }
+        }
+        if ($this->db->trans_status() === false) {
+            $this->db->trans_rollback();
+            return false;
+        }
+        $this->db->trans_commit();
+        return true;
+    }
+
+    public function save_purchase_online_offer(array $data, int $offerId = 0): int
+    {
+        $values = [
+            'catalog_id' => (int)$data['catalog_id'],
+            'shop_name' => trim((string)$data['shop_name']),
+            'listing_title' => trim((string)($data['listing_title'] ?? '')) ?: null,
+            'product_url' => trim((string)$data['product_url']),
+            'price' => round((float)$data['price'], 2),
+            'shipping_fee' => round((float)($data['shipping_fee'] ?? 0), 2),
+            'package_content_qty' => round((float)$data['package_content_qty'], 4),
+            'notes' => trim((string)($data['notes'] ?? '')) ?: null,
+            'is_active' => 1,
+            'updated_at' => date('Y-m-d H:i:s'),
+        ];
+        if ($offerId > 0) {
+            unset($values['catalog_id']);
+            $this->db->where('id', $offerId)->update('pur_purchase_online_offer', $values);
+            return $this->db->affected_rows() >= 0 ? $offerId : 0;
+        }
+        $values['created_at'] = date('Y-m-d H:i:s');
+        $this->db->insert('pur_purchase_online_offer', $values);
+        return (int)$this->db->insert_id();
+    }
+
+    public function delete_purchase_online_offer(int $offerId): bool
+    {
+        $this->db->where('id', $offerId)->update('pur_purchase_online_offer', ['is_active' => 0, 'updated_at' => date('Y-m-d H:i:s')]);
+        return $this->db->affected_rows() >= 0;
+    }
+
+    public function purchase_database_offer(int $offerId): ?array
+    {
+        return $this->db->query('SELECT id,catalog_id FROM pur_purchase_online_offer WHERE id=? AND is_active=1 LIMIT 1', [$offerId])->row_array() ?: null;
     }
 }

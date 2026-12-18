@@ -19,7 +19,7 @@ class Telegram_model extends CI_Model
                 return false;
             }
         }
-        return true;
+        return $this->db->field_exists('command_text','tg_delivery_queue') && $this->db->field_exists('allow_commands','tg_target') && $this->db->table_exists('tg_chat_candidate');
     }
 
     public function is_enabled(): bool
@@ -89,11 +89,16 @@ class Telegram_model extends CI_Model
 
     public function save_target(array $data, int $id, int $actorId): bool
     {
+        if ($id > 0) {
+            $existing = $this->target($id);
+            if (!$existing || (string)$existing['chat_id'] !== (string)$data['chat_id']) return false;
+        }
         $payload = [
             'chat_id' => (string)$data['chat_id'],
             'target_type' => (string)$data['target_type'],
             'title' => (string)$data['title'],
             'is_active' => !empty($data['is_active']) ? 1 : 0,
+            'allow_commands' => !empty($data['allow_commands']) ? 1 : 0,
             'updated_by' => $actorId > 0 ? $actorId : null,
             'updated_at' => date('Y-m-d H:i:s'),
         ];
@@ -149,15 +154,23 @@ class Telegram_model extends CI_Model
         string $command,
         string $reportType,
         string $reportDate,
-        string $payloadHash
+        string $payloadHash,
+        string $commandText = '',
+        int $replyId = 0,
+        int $threadId = 0
     ): array {
-        $this->db->trans_begin();
+        if (!$this->db->trans_begin()) return ['ok'=>false];
+        $live = $this->db->query('SELECT id FROM tg_target WHERE id=? AND is_active=1 AND allow_commands=1 FOR UPDATE',[(int)$target['id']])->row_array();
+        if (!$live) { $this->db->trans_rollback(); return ['ok'=>true,'duplicate'=>true]; }
+        $recent = $this->db->query('SELECT COUNT(*) n FROM tg_webhook_update WHERE target_id=? AND received_at >= DATE_SUB(NOW(), INTERVAL 1 MINUTE)',[(int)$target['id']])->row_array();
+        if ((int)$recent['n'] >= 6) { $this->db->trans_rollback(); return ['ok'=>true,'duplicate'=>true,'rate_limited'=>true]; }
         $inserted = $this->db->query(
             'INSERT IGNORE INTO tg_webhook_update '
             . '(update_id, target_id, chat_id, command_name, payload_sha256, received_at) VALUES (?, ?, ?, ?, ?, NOW())',
             [$updateId, (int)$target['id'], (string)$target['chat_id'], $command, $payloadHash]
         );
-        if (!$inserted || $this->db->affected_rows() !== 1) {
+        if (!$inserted) { $this->db->trans_rollback(); return ['ok'=>false]; }
+        if ($this->db->affected_rows() !== 1) {
             $this->db->trans_commit();
             return ['ok' => true, 'duplicate' => true, 'queue_id' => 0];
         }
@@ -176,8 +189,11 @@ class Telegram_model extends CI_Model
             $this->db->trans_rollback();
             return ['ok' => false, 'duplicate' => false, 'queue_id' => 0];
         }
+        if (!$this->db->where('id',$queueId)->update('tg_delivery_queue',[
+            'command_text'=>$commandText ?: null,'reply_message_id'=>$replyId ?: null,'message_thread_id'=>$threadId ?: null
+        ])) { $this->db->trans_rollback(); return ['ok'=>false]; }
         $this->db->where('update_id', $updateId)->update('tg_webhook_update', ['queue_id' => $queueId]);
-        $this->db->trans_commit();
+        if (!$this->db->trans_status() || !$this->db->trans_commit()) { $this->db->trans_rollback(); return ['ok'=>false]; }
         return ['ok' => true, 'duplicate' => false, 'queue_id' => $queueId];
     }
 
@@ -255,11 +271,14 @@ class Telegram_model extends CI_Model
         $leaseSeconds = max(30, min(600, $leaseSeconds));
         $token = bin2hex(random_bytes(16));
         $expiredAt = date('Y-m-d H:i:s', time() - $leaseSeconds);
+        // A stale sender may already have delivered. Never retry it silently.
+        $this->db->where('status','PROCESSING')->where('leased_at <',$expiredAt)->update('tg_delivery_queue',[
+            'status'=>'UNKNOWN','last_error'=>'Worker terputus. Periksa chat sebelum mengirim ulang.'
+        ]);
         $sql = "UPDATE tg_delivery_queue SET status = 'PROCESSING', lease_token = ?, leased_at = NOW(), "
             . 'attempt_count = attempt_count + 1, updated_at = NOW() '
-            . "WHERE attempt_count < max_attempts AND ((status = 'PENDING' AND available_at <= NOW()) "
-            . "OR (status = 'PROCESSING' AND leased_at < ?)) ORDER BY id ASC LIMIT 1";
-        if (!$this->db->query($sql, [$token, $expiredAt]) || $this->db->affected_rows() !== 1) {
+            . "WHERE attempt_count < max_attempts AND status = 'PENDING' AND available_at <= NOW() ORDER BY id ASC LIMIT 1";
+        if (!$this->db->query($sql, [$token]) || $this->db->affected_rows() !== 1) {
             return null;
         }
 
@@ -267,6 +286,21 @@ class Telegram_model extends CI_Model
             ->from('tg_delivery_queue q')->join('tg_target t', 't.id = q.target_id')
             ->where('q.lease_token', $token)->where('q.status', 'PROCESSING')->limit(1)->get()->row_array();
         return $row ?: null;
+    }
+
+    public function observe_chat(array $chat): void
+    {
+        require_once APPPATH . 'libraries/TelegramBotClient.php';
+        foreach (TelegramBotClient::sanitize_discovery_updates([['message'=>['chat'=>$chat]]]) as $row) {
+            $this->db->query('INSERT INTO tg_chat_candidate (chat_id,target_type,title,seen_at) VALUES (?,?,?,NOW()) ON DUPLICATE KEY UPDATE target_type=VALUES(target_type),title=VALUES(title),seen_at=NOW()',[$row['chat_id'],$row['target_type'],$row['title']]);
+        }
+        $this->db->query('DELETE FROM tg_chat_candidate WHERE seen_at < DATE_SUB(NOW(), INTERVAL 7 DAY)');
+    }
+
+    public function observed_chats(): array
+    {
+        return $this->db->select('chat_id,target_type,title')->from('tg_chat_candidate')
+            ->where('seen_at >=',date('Y-m-d H:i:s',time()-86400*7))->order_by('seen_at','DESC')->limit(20)->get()->result_array();
     }
 
     public function claim_queue_by_id(int $queueId): ?array
@@ -393,6 +427,11 @@ class Telegram_model extends CI_Model
                 $this->db->trans_rollback();
                 return ['ok' => false, 'message' => 'Antrean resend gagal dibuat.', 'queue_id' => 0];
             }
+            if (!$this->db->where('id',$resolutionQueueId)->update('tg_delivery_queue',[
+                'command_text'=>$queue['command_text'] ?? null,
+                'reply_message_id'=>$queue['reply_message_id'] ?? null,
+                'message_thread_id'=>$queue['message_thread_id'] ?? null,
+            ])) { $this->db->trans_rollback(); return ['ok'=>false,'message'=>'Metadata resend gagal disimpan.','queue_id'=>0]; }
         }
 
         $payload = [

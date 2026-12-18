@@ -158,6 +158,7 @@ class MaterialFifoManager
                 'buy_uom_id' => $identity['buy_uom_id'],
                 'content_uom_id' => $identity['content_uom_id'],
                 'profile_key' => $identity['profile_key'],
+                'match_all_profiles' => true,
                 'label' => (string)($payload['deficit_display_label'] ?? ''),
             ]);
             if (!($preview['ok'] ?? false)) {
@@ -203,6 +204,7 @@ class MaterialFifoManager
             'buy_uom_id' => $identity['buy_uom_id'],
             'content_uom_id' => $identity['content_uom_id'],
             'profile_key' => $identity['profile_key'],
+            'match_all_profiles' => true,
             'qty_available' => $qtyIn,
             'resolution_mode' => $resolutionMode,
             'estimated_unit_cost' => max(0, round((float)($payload['unit_cost'] ?? 0), 6)),
@@ -211,7 +213,7 @@ class MaterialFifoManager
             'source_id' => $this->nullableInt($payload['source_id'] ?? null),
             'source_line_id' => $this->nullableInt($payload['source_line_id'] ?? null),
             'created_by' => $this->nullableInt($payload['created_by'] ?? null),
-            'notes' => 'Penerimaan stok menutup defisit dengan identitas profil yang sama.',
+            'notes' => 'Penerimaan stok menutup defisit bahan yang sama lintas profil pembelian.',
         ]);
         if (!($settlement['ok'] ?? false)) {
             return $settlement;

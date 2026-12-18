@@ -334,7 +334,7 @@ if ($tab === 'recap' && $recapEmployeeId > 0) {
                 <?php foreach($rows as $r): ?>
                   <?php $status = strtoupper((string)($r['status'] ?? 'DRAFT')); ?>
                   <?php
-                    $canPayInstallment = $status === 'APPROVED';
+                    $canPayInstallment = $status === 'APPROVED' && (float)($r['outstanding_amount'] ?? 0) > 0;
                     $canVoidSettled = $status === 'SETTLED'
                       && (float)($r['installment_paid_total'] ?? 0) <= 0.0001
                       && (int)($r['account_mutation_count'] ?? 0) === 0;
@@ -377,13 +377,15 @@ if ($tab === 'recap' && $recapEmployeeId > 0) {
                         title="Detail Kasbon"
                         aria-label="Detail Kasbon"
                       ><i class="ri ri-eye-line"></i></button>
+                      <?php if ($status !== 'VOID'): ?>
+                        <a href="<?php echo site_url('payroll/cash-advances?tab=transaction&edit_id=' . (int)$r['id']); ?>" class="btn btn-sm btn-outline-primary action-icon-btn" data-bs-toggle="tooltip" title="Edit data / status" aria-label="Edit data / status"><i class="ri ri-edit-line"></i></a>
+                      <?php endif; ?>
                       <?php if ($status === 'SETTLED' && $canVoidSettled): ?>
                         <form method="post" action="<?php echo site_url('payroll/cash-advances/void/' . (int)$r['id']); ?>" class="d-inline" data-confirm="VOID kasbon test ini? Tidak ada mutasi uang yang akan dibalik.">
                           <input type="hidden" name="notes" value="Void data test settled tanpa mutasi uang">
                           <button type="submit" class="btn btn-sm btn-outline-warning action-icon-btn" data-bs-toggle="tooltip" title="Void data test" data-loading-label="Void..."><i class="ri ri-close-circle-line"></i></button>
                         </form>
                       <?php elseif ($status !== 'SETTLED'): ?>
-                        <a href="<?php echo site_url('payroll/cash-advances?tab=transaction&edit_id=' . (int)$r['id']); ?>" class="btn btn-sm btn-outline-primary action-icon-btn" data-bs-toggle="tooltip" title="Edit" aria-label="Edit"><i class="ri ri-edit-line"></i></a>
                         <form method="post" action="<?php echo site_url('payroll/cash-advances/void/' . (int)$r['id']); ?>" class="d-inline" data-confirm="VOID kasbon ini?">
                           <button type="submit" class="btn btn-sm btn-outline-warning action-icon-btn" data-bs-toggle="tooltip" title="Void" data-loading-label="Void..."><i class="ri ri-close-circle-line"></i></button>
                         </form>
@@ -418,6 +420,9 @@ if ($tab === 'recap' && $recapEmployeeId > 0) {
       </div>
       <div class="modal-body">
         <form method="post" action="<?php echo $isEdit ? site_url('payroll/cash-advances/update/' . (int)$editRow['id']) : site_url('payroll/cash-advances/store'); ?>" class="row g-3" id="cashAdvanceForm">
+          <?php if ($isEdit && $this->session->flashdata('error')): ?>
+            <div class="col-12"><div class="alert alert-danger mb-0" role="alert"><?php echo html_escape((string)$this->session->flashdata('error')); ?></div></div>
+          <?php endif; ?>
           <div class="col-12">
             <label class="form-label mb-1">Pegawai</label>
             <select name="employee_id" class="form-select" required>
@@ -447,11 +452,12 @@ if ($tab === 'recap' && $recapEmployeeId > 0) {
           <div class="col-md-8">
             <label class="form-label mb-1">Rekening Sumber Kasbon</label>
             <select name="company_account_id" class="form-select">
-              <option value="">Pilih rekening (opsional)</option>
+              <option value="">Pilih rekening untuk pencairan</option>
               <?php foreach($companyAccountOptions as $a): ?>
                 <option value="<?php echo (int)$a['value']; ?>" <?php echo ((int)($editRow['company_account_id'] ?? 0) === (int)$a['value']) ? 'selected' : ''; ?>><?php echo html_escape((string)$a['label']); ?></option>
               <?php endforeach; ?>
             </select>
+            <small class="text-muted">Wajib saat pencairan baru. Membuka kembali kasbon tidak mencairkan uang ulang.</small>
           </div>
           <div class="col-md-4">
             <label class="form-label mb-1">Status</label>
@@ -460,6 +466,9 @@ if ($tab === 'recap' && $recapEmployeeId > 0) {
                 <option value="<?php echo html_escape($s); ?>" <?php echo (strtoupper((string)($editRow['status'] ?? 'DRAFT')) === $s) ? 'selected' : ''; ?>><?php echo html_escape($s); ?></option>
               <?php endforeach; ?>
             </select>
+          </div>
+          <div class="col-12">
+            <div class="small border rounded p-2">SETTLED dapat diubah kembali ke APPROVED tanpa pencairan ulang atau menghapus cicilan. Sisa kasbon tetap nominal dikurangi pembayaran; jika sudah lunas, sisanya tetap Rp0. VOID membatalkan pencairan hanya jika belum ada cicilan terbayar.</div>
           </div>
           <div class="col-12">
             <label class="form-label mb-1">Catatan</label>

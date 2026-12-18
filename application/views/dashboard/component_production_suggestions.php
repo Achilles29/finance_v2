@@ -76,6 +76,16 @@ $fmtQty = static function ($value): string {
   .production-suggestions .ps-ingredient { display:block; padding:.38rem .48rem; border:1px solid #e8ded7; border-radius:10px; background:#fffdfb; color:#5b3930; font-size:.75rem; line-height:1.35; }
   .production-suggestions .ps-ingredient + .ps-ingredient { margin-top:.34rem; }
   .production-suggestions .ps-ingredient b { font-weight:900; }
+  .production-suggestions .ps-inline-details { min-width:180px; }
+  .production-suggestions .ps-inline-details summary { color:#8f2d23; cursor:pointer; font-size:.72rem; font-weight:900; }
+  .production-suggestions .ps-formula-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:.4rem; min-width:560px; padding:.55rem; }
+  .production-suggestions .ps-formula-line { display:flex; justify-content:space-between; align-items:flex-start; gap:.5rem; border:1px solid #eaded6; border-radius:10px; background:#fff; padding:.42rem .5rem; font-size:.72rem; }
+  .production-suggestions .ps-formula-line strong { color:#53241e; }
+  .production-suggestions .ps-formula-line small { display:block; color:#907a72; }
+  .production-suggestions .ps-formula-state { flex:0 0 auto; border-radius:999px; padding:.14rem .4rem; font-size:.62rem; font-weight:900; white-space:nowrap; }
+  .production-suggestions .ps-formula-state.ok { color:#287035; background:#effaf0; }
+  .production-suggestions .ps-formula-state.warn { color:#b45c00; background:#fff4df; }
+  .production-suggestions .ps-formula-state.missing { color:#c62828; background:#fff0f0; }
   .production-suggestions .ps-output { color:#2e7d32; font-size:.78rem; font-weight:900; line-height:1.4; }
   .production-suggestions .ps-output.waiting { color:#b65c00; }
   .production-suggestions .ps-actions { display:flex; flex-wrap:wrap; gap:.35rem; }
@@ -88,7 +98,7 @@ $fmtQty = static function ($value): string {
   <section class="ps-hero">
     <div class="ps-kicker"><i class="ri-restaurant-2-line"></i> Kontrol Produksi</div>
     <h1>Analisa &amp; Saran Produksi</h1>
-    <p class="ps-desc">Halaman ini mencari base dan prepare yang stoknya kosong atau kritis, lalu menghubungkannya dengan bahan resep yang masih tersedia di lokasi kerja yang sama.</p>
+    <p class="ps-desc">Halaman ini mencari base dan prepare yang kosong atau kritis, lalu menunjukkan bahan utama yang tersedia serta kekurangan formula di lokasi sumbernya.</p>
     <div class="ps-note"><strong>Ini hanya saran, bukan posting batch.</strong> Sistem tidak menambah, mengurangi, atau memindahkan stok dari halaman ini. Status <em>Siap diproses</em> baru muncul jika semua bahan resep saat ini mencukupi.</div>
   </section>
 
@@ -103,13 +113,13 @@ $fmtQty = static function ($value): string {
     <header class="ps-card-head">
       <div>
         <h2>Saran produksi bulan aktif: <?= htmlspecialchars($monthLabel) ?></h2>
-        <p>Bahan disebut menumpuk bila sendiri sudah cukup untuk minimal dua batch. Stok gudang atau lokasi lain tidak disamakan dengan stok divisi/lokasi formula.</p>
+        <p>Saran muncul jika setidaknya satu bahan formula cukup untuk satu batch. Stok lokasi lain tidak dianggap tersedia untuk formula ini.</p>
       </div>
       <span class="ps-badge"><?= number_format((int)($analysis['total_rows'] ?? 0), 0, ',', '.') ?> saran</span>
     </header>
 
     <?php if (empty($rows)): ?>
-      <div class="ps-empty">Belum ada saran produksi pada pilihan ini. Component kosong/kritis akan muncul jika bahan resep di lokasi yang sama cukup untuk minimal dua batch.</div>
+      <div class="ps-empty">Belum ada saran produksi dengan minimal satu bahan formula tersedia untuk satu batch.</div>
     <?php else: ?>
       <div class="ps-tabs" id="productionSuggestionPageTabs" aria-label="Pilih divisi saran produksi">
         <button type="button" class="ps-tab <?= $initialProductionSuggestionTab === 'ALL' ? 'active' : '' ?>" data-production-suggestion-page-tab="ALL" aria-pressed="<?= $initialProductionSuggestionTab === 'ALL' ? 'true' : 'false' ?>">
@@ -137,7 +147,8 @@ $fmtQty = static function ($value): string {
             <?php foreach ($rows as $row): ?>
               <?php
               $isReady = (string)($row['production_state'] ?? '') === 'READY';
-              $piledIngredients = array_slice((array)($row['piled_ingredients'] ?? []), 0, 3);
+              $availableIngredients = array_slice((array)($row['available_ingredients'] ?? []), 0, 3);
+              $formulaIngredients = (array)($row['ingredients'] ?? []);
               $blockingIngredients = array_slice((array)($row['blocking_ingredients'] ?? []), 0, 3);
               $blockingNames = array_values(array_filter(array_map(static function (array $ingredient): string {
                   return trim((string)($ingredient['name'] ?? ''));
@@ -145,13 +156,13 @@ $fmtQty = static function ($value): string {
               $batchUrl = site_url('production/component-batches')
                   . '?q=' . rawurlencode((string)($row['component_name'] ?? ''))
                   . '&division_id=' . (int)($row['division_id'] ?? 0);
-               $formulaUrl = site_url('production/component-formulas/detail/' . (int)($row['component_id'] ?? 0));
                $divisionId = (int)($row['division_id'] ?? 0);
                $divisionTabKey = $divisionId > 0 ? 'division-' . $divisionId : 'division-other';
                ?>
               <tr data-production-suggestion-page-division="<?= htmlspecialchars($divisionTabKey, ENT_QUOTES) ?>" <?= $initialProductionSuggestionTab !== 'ALL' && $initialProductionSuggestionTab !== $divisionTabKey ? 'hidden' : '' ?>>
                 <td>
-                  <span class="ps-badge <?= (string)($row['stock_state'] ?? '') === 'EMPTY' ? 'empty' : '' ?>"><?= htmlspecialchars((string)($row['component_type'] ?? 'COMPONENT')) ?> &middot; <?= (string)($row['stock_state'] ?? '') === 'EMPTY' ? 'Kosong' : 'Kritis' ?></span>
+                  <?php $componentStockState = (string)($row['stock_state'] ?? ''); ?>
+                  <span class="ps-badge <?= $componentStockState === 'EMPTY' ? 'empty' : '' ?>"><?= htmlspecialchars((string)($row['component_type'] ?? 'COMPONENT')) ?> &middot; <?= $componentStockState === 'EMPTY' ? 'Kosong' : ($componentStockState === 'PRODUCT_DEMAND' ? 'Target produk' : 'Kritis') ?></span>
                   <div class="ps-name" style="margin-top:.35rem"><?= htmlspecialchars((string)($row['component_name'] ?? '-')) ?></div>
                   <div class="ps-meta"><?= htmlspecialchars((string)($row['division_name'] ?? '-')) ?> &middot; <?= htmlspecialchars((string)($row['location_label'] ?? '-')) ?></div>
                 </td>
@@ -160,7 +171,7 @@ $fmtQty = static function ($value): string {
                   <div class="ps-meta">Minimum <?= $fmtQty($row['min_stock'] ?? 0) ?><?= $row['uom_code'] !== '' ? ' ' . htmlspecialchars((string)$row['uom_code']) : '' ?><br>Hasil satu batch <?= $fmtQty($row['yield_qty'] ?? 0) ?> <?= htmlspecialchars((string)($row['uom_code'] ?? '')) ?></div>
                 </td>
                 <td>
-                  <?php foreach ($piledIngredients as $ingredient): ?>
+                  <?php foreach ($availableIngredients as $ingredient): ?>
                     <span class="ps-ingredient"><b><?= htmlspecialchars((string)($ingredient['name'] ?? '-')) ?></b><br><?= $fmtQty($ingredient['stock_qty'] ?? 0) ?> <?= htmlspecialchars((string)($ingredient['uom_code'] ?? '')) ?> tersedia &middot; cukup <?= number_format((int)($ingredient['available_batches'] ?? 0), 0, ',', '.') ?> batch</span>
                   <?php endforeach; ?>
                 </td>
@@ -177,13 +188,40 @@ $fmtQty = static function ($value): string {
                     <div class="ps-meta">Kapasitas bahan saat ini sampai <?= number_format((int)($row['max_possible_batches'] ?? 0), 0, ',', '.') ?> batch. Jangan langsung produksi semua tanpa cek kebutuhan penjualan.</div>
                   <?php else: ?>
                     <div class="ps-output waiting">Siapkan bahan yang kurang terlebih dahulu.</div>
-                    <div class="ps-meta">Ada bahan yang menumpuk, tetapi batch belum aman diproses penuh.</div>
+                    <div class="ps-meta">Bahan utama tersedia, tetapi batch menunggu bahan pendukung.</div>
                   <?php endif; ?>
                 </td>
                 <td>
                   <div class="ps-actions">
-                    <a class="ps-btn light" href="<?= htmlspecialchars($formulaUrl) ?>">Formula</a>
                     <a class="ps-btn" href="<?= htmlspecialchars($batchUrl) ?>">Buka Batch</a>
+                    <details class="ps-inline-details">
+                      <summary>Rincian formula</summary>
+                      <div class="ps-formula-grid">
+                        <?php foreach ($formulaIngredients as $ingredient): ?>
+                          <?php
+                          $ingredientType = strtoupper((string)($ingredient['line_type'] ?? ''));
+                          $ingredientShort = !$ingredient['config_valid'] || (int)($ingredient['available_batches'] ?? 0) < (int)($row['target_batches'] ?? 1);
+                          $ingredientClass = !$ingredient['config_valid'] ? 'missing' : ($ingredientShort ? 'warn' : 'ok');
+                          if (!$ingredient['config_valid']) {
+                              $ingredientState = 'Mapping perlu dicek';
+                          } elseif ($ingredientShort && $ingredientType === 'MATERIAL') {
+                              $ingredientState = 'Perlu beli ' . $fmtQty($ingredient['shortage_qty'] ?? 0) . ' ' . (string)($ingredient['uom_code'] ?? '');
+                          } elseif ($ingredientShort) {
+                              $ingredientState = 'Perlu produksi component';
+                          } else {
+                              $ingredientState = 'Cukup untuk target';
+                          }
+                          ?>
+                          <div class="ps-formula-line">
+                            <div><strong><?= htmlspecialchars((string)($ingredient['name'] ?? '-')) ?></strong>
+                              <small><?= $ingredientType === 'MATERIAL' ? 'Bahan baku' : 'Component pendukung' ?> · perlu <?= $fmtQty($ingredient['required_qty'] ?? 0) ?> <?= htmlspecialchars((string)($ingredient['uom_code'] ?? '')) ?> untuk <?= (int)($row['target_batches'] ?? 1) ?> batch</small>
+                              <small>Stok <?= $fmtQty($ingredient['stock_qty'] ?? 0) ?> <?= htmlspecialchars((string)($ingredient['uom_code'] ?? '')) ?> · kapasitas <?= number_format((int)($ingredient['available_batches'] ?? 0), 0, ',', '.') ?> batch</small>
+                            </div>
+                            <span class="ps-formula-state <?= $ingredientClass ?>"><?= htmlspecialchars(trim($ingredientState)) ?></span>
+                          </div>
+                        <?php endforeach; ?>
+                      </div>
+                    </details>
                   </div>
                 </td>
               </tr>

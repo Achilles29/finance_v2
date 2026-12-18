@@ -1,8 +1,10 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
+require_once APPPATH . 'libraries/Operational_message_reports.php';
 
 class Whatsapp extends MY_Controller
 {
+    use Operational_message_reports;
     private const PAGE_DASHBOARD = 'wa.dashboard';
     private const PAGE_BROADCAST = 'wa.broadcast';
     private const PAGE_TEMPLATE  = 'wa.template';
@@ -55,33 +57,7 @@ class Whatsapp extends MY_Controller
      * Keeps user-facing finance summaries free from a transaction that was
      * later VOIDed, while the raw mutation log still remains available for audit.
      */
-    private function applyEffectiveAccountMutationFilter($builder, string $alias = ''): void
-    {
-        if (!$this->db->field_exists('reversal_of_mutation_id', 'fin_account_mutation_log')) {
-            return;
-        }
 
-        $base = $alias !== '' ? rtrim($alias, '.') . '.' : 'fin_account_mutation_log.';
-        $builder->where($base . 'reversal_of_mutation_id IS NULL', null, false)
-            ->where(
-                'NOT EXISTS (SELECT 1 FROM fin_account_mutation_log reversal '
-                . 'WHERE reversal.reversal_of_mutation_id = ' . $base . 'id)',
-                null,
-                false
-            );
-    }
-
-    private function effectiveAccountMutationSqlFilter(string $alias): string
-    {
-        if (!$this->db->field_exists('reversal_of_mutation_id', 'fin_account_mutation_log')) {
-            return '';
-        }
-
-        $prefix = rtrim($alias, '.') . '.';
-        return ' AND ' . $prefix . 'reversal_of_mutation_id IS NULL'
-            . ' AND NOT EXISTS (SELECT 1 FROM fin_account_mutation_log reversal'
-            . ' WHERE reversal.reversal_of_mutation_id = ' . $prefix . 'id)';
-    }
 
     public function __construct()
     {
@@ -892,19 +868,64 @@ class Whatsapp extends MY_Controller
                 $jid       = trim((string)$this->input->post('group_jid', true));
                 $purpose   = trim((string)$this->input->post('purpose', true));
                 $notes     = trim((string)$this->input->post('notes', true));
+                $allowCommands = (int)$this->input->post('allow_commands', true) === 1 ? 1 : 0;
 
                 if ($key === '' || $name === '') {
                     $this->session->set_flashdata('error', 'Key dan nama grup wajib diisi.');
                 } else {
                     $data = ['group_key' => $key, 'group_name' => $name,
                              'group_jid' => $jid ?: null, 'purpose' => $purpose ?: null,
-                             'notes' => $notes ?: null];
+                             'notes' => $notes ?: null, 'allow_commands' => $allowCommands];
                     if ($id > 0) {
                         $this->db->where('id', $id)->update('wa_group_map', $data);
                         $this->session->set_flashdata('success', 'Grup diperbarui.');
                     } else {
                         $this->db->insert('wa_group_map', $data);
                         $this->session->set_flashdata('success', 'Grup disimpan.');
+                    }
+                }
+            } elseif ($action === 'sync_bot_group') {
+                $this->require_permission(self::PAGE_GROUP, 'create');
+                if (!$this->require_wa_template_group_mutation_csrf()) {
+                    return;
+                }
+                $result = $this->callBotApi('/internal/list-groups', 'POST', [], 20);
+                if (empty($result['ok']) || !is_array($result['groups'] ?? null)) {
+                    $this->session->set_flashdata('error', (string)($result['message'] ?? 'Tidak dapat membaca daftar grup dari WA Bot.'));
+                } else {
+                    $botGroup = null;
+                    foreach ($result['groups'] as $candidate) {
+                        if (strtolower(trim((string)($candidate['name'] ?? ''))) === 'bot'
+                            && preg_match('/\A[0-9-]+@g\.us\z/D', (string)($candidate['jid'] ?? ''))) {
+                            $botGroup = $candidate;
+                            break;
+                        }
+                    }
+                    if (!$botGroup) {
+                        $this->session->set_flashdata('error', 'Grup bernama "bot" tidak ditemukan pada grup yang diikuti WA Bot. Pastikan bot sudah bergabung, lalu coba lagi.');
+                    } else {
+                        $jid = (string)$botGroup['jid'];
+                        $existing = $this->db->from('wa_group_map')->where('group_jid', $jid)->limit(1)->get()->row_array();
+                        if ($existing) {
+                            $this->require_permission(self::PAGE_GROUP, 'edit');
+                            $this->db->where('id', (int)$existing['id'])->update('wa_group_map', ['group_name' => (string)$botGroup['name']]);
+                            $this->session->set_flashdata('success', 'Grup WhatsApp "bot" sudah terdaftar; nama dan JID berhasil disinkronkan.');
+                        } else {
+                            $key = 'bot';
+                            if ($this->db->from('wa_group_map')->where('group_key', $key)->count_all_results() > 0) {
+                                $key .= '_' . substr(hash('sha256', $jid), 0, 8);
+                            }
+                            $this->db->insert('wa_group_map', [
+                                'group_key' => $key,
+                                'group_name' => (string)$botGroup['name'],
+                                'group_jid' => $jid,
+                                'purpose' => 'BOT',
+                                'is_active' => 1,
+                                'allow_commands' => 1,
+                                'notes' => 'Disinkronkan dari daftar grup WA Bot.',
+                            ]);
+                            $this->session->set_flashdata('success', 'Grup WhatsApp "bot" berhasil ditambahkan dengan JID asli.');
+                        }
                     }
                 }
             } elseif ($action === 'toggle') {
@@ -1736,18 +1757,18 @@ class Whatsapp extends MY_Controller
 
         $group = $this->db->from('wa_group_map')
             ->where('group_jid', $groupJid)
-            ->where('is_active', 1)
             ->limit(1)
             ->get()
             ->row_array();
-        if (!$group) {
-            $this->jsonOut(['ok' => false, 'message' => 'Grup belum terdaftar aktif.']);
+        if (!$group || (int)($group['allow_commands'] ?? 0) !== 1) {
+            // Ignore silently; scheduled and notification delivery use is_active independently.
+            $this->jsonOut(['ok' => true, 'ignore' => true]);
             return;
         }
 
         $command = strtolower(trim(preg_replace('/\s+/', ' ', preg_replace('/^[!\/.#]+/', '', $commandRaw))));
         $command = $command === 'input mutasi' ? 'mutasi bantuan' : preg_replace('/^input\s+(?=mutasi\b)/', '', $command);
-        $date = (strpos($command, 'kemarin') !== false) ? date('Y-m-d', strtotime('-1 day')) : date('Y-m-d');
+        $date = $this->waCommandTargetDate($command);
         $type = null;
         if (preg_match('/^(menu|help|bantuan|laporan)$/', $command)) {
             $this->jsonOut(['ok' => true, 'message' => $this->waCommandMenuMessage((string)$group['group_name'])]);
@@ -1761,6 +1782,37 @@ class Whatsapp extends MY_Controller
             $this->jsonOut([
                 'ok' => true,
                 'message' => $this->dispatchWaMutationCommand($commandRaw, $command, $group, $payload),
+            ]);
+            return;
+        }
+        if (preg_match('/^notif(?:ikasi)?\s+([a-z0-9_ -]+)$/', $command, $match)) {
+            $eventCode = strtoupper(str_replace([' ', '-'], '_', trim($match[1])));
+            if (!isset($this->waNotificationCommandMap()[$eventCode])) {
+                $this->jsonOut(['ok' => true, 'message' => 'Jenis notifikasi tidak dikenali. Ketik *menu* untuk melihat daftar.']);
+                return;
+            }
+            $this->jsonOut(['ok' => true, 'message' => $this->buildWaNotificationSnapshotReport($eventCode, $groupJid)]);
+            return;
+        }
+        if (preg_match('/^penyusutan(?:\s+(?:hari ini|kemarin))?$/', $command)) {
+            $this->load->model('Module_notification_model');
+            $this->jsonOut(['ok'=>true,'messages'=>$this->Module_notification_model->shrinkage_daily_messages($date)]);
+            return;
+        }
+        if (preg_match('/\b(produk kosong|produk habis|produk out)\b/', $command)) {
+            $report = $this->buildWaEmptyProductsReport($date);
+            $this->jsonOut(['ok' => true, 'message' => trim((string)($report['title'] ?? '') . "\n\n" . (string)($report['body'] ?? ''))]);
+            return;
+        }
+        if (preg_match('/\b(jadwal shift|shift hari ini)\b/', $command)) {
+            $report = $this->buildWaShiftTodayReport($date);
+            $this->jsonOut(['ok' => true, 'message' => trim((string)$report['title'] . "\n\n" . (string)$report['body'])]);
+            return;
+        }
+        if (preg_match('/\b(produksi hari ini|produksi component|batch produksi)\b/', $command)) {
+            $this->jsonOut([
+                'ok' => true,
+                'message' => $this->buildWaNotificationSnapshotReport('COMPONENT_PRODUCTION_TODAY', $groupJid, $date),
             ]);
             return;
         }
@@ -1824,6 +1876,13 @@ class Whatsapp extends MY_Controller
             $this->jsonOut(['ok' => true, 'message' => $message]);
             return;
         }
+        if (preg_match('/^stok(?:\s+(bahan\s*baku|bahan|material|component|komponen))?\s+(.+)$/u', $command, $match)) {
+            $scope = strtolower(trim((string)($match[1] ?? '')));
+            $scope = in_array($scope, ['bahan baku', 'bahan', 'material'], true) ? 'MATERIAL'
+                : (in_array($scope, ['component', 'komponen'], true) ? 'COMPONENT' : '');
+            $this->jsonOut(['ok' => true, 'message' => $this->buildWaNamedStockReport(trim((string)$match[2]), $scope)]);
+            return;
+        }
         if (preg_match('/\bbatch\s+gagal\b/', $command)) {
             $report = $this->buildWaBatchFailedReport($date);
             $message = trim((string)($report['title'] ?? '') . "\n\n" . (string)($report['body'] ?? ''));
@@ -1834,6 +1893,16 @@ class Whatsapp extends MY_Controller
             $report = $this->buildWaPosQueueReport($date);
             $message = trim((string)($report['title'] ?? '') . "\n\n" . (string)($report['body'] ?? ''));
             $this->jsonOut(['ok' => true, 'message' => $message]);
+            return;
+        }
+        if (preg_match('/\b(hpp\s+naik|harga\s+naik|kenaikan\s+hpp|kenaikan\s+harga)\b/', $command)) {
+            if (strpos($command, 'kemarin') !== false) {
+                $this->jsonOut(['ok' => true, 'message' => 'Laporan kenaikan HPP/harga satuan tersedia untuk hari ini.']);
+                return;
+            }
+            $this->load->model('Module_notification_model');
+            $messages=$this->Module_notification_model->purchase_price_alert_messages(date('Y-m-d'));
+            $this->jsonOut(['ok'=>true,'messages'=>$messages?:['Tidak ada kenaikan HPP atau harga satuan hari ini.']]);
             return;
         }
         if (preg_match('/\bestimasi\b|\bfinancial\s+estimation\b|\bestimasi\s+keuangan\b/', $command)) {
@@ -1866,8 +1935,10 @@ class Whatsapp extends MY_Controller
             $type = 'PURCHASE_TODAY';
         } elseif (strpos($command, 'adjust') !== false || strpos($command, 'penyesuaian') !== false) {
             $type = 'ADJUSTMENT_TODAY';
-        } elseif (strpos($command, 'pengajuan') !== false || strpos($command, 'po sr') !== false || preg_match('/\b(po|sr)\b/', $command)) {
-            $type = 'PO_SR_TODAY';
+        } elseif (strpos($command, 'pengajuan') !== false || preg_match('/\b(po|sr)\b/', $command)) {
+            $hasPo = (bool)preg_match('/\bpo\b/', $command);
+            $hasSr = (bool)preg_match('/\bsr\b/', $command);
+            $type = $hasPo && !$hasSr ? 'PO_TODAY' : ($hasSr && !$hasPo ? 'SR_TODAY' : 'PO_SR_TODAY');
         }
 
         if ($type === null) {
@@ -3198,15 +3269,61 @@ class Whatsapp extends MY_Controller
         return $rebuilt !== '' ? $rebuilt : $message;
     }
 
+    private function waCommandTargetDate(string $command): string
+    {
+        // The WA worker runs under UTC; reports follow Finance's Asia/Jakarta business date.
+        $timezone = new DateTimeZone('Asia/Jakarta');
+        $target = new DateTimeImmutable('now', $timezone);
+        if (strpos($command, 'besok') !== false) $target = $target->modify('+1 day');
+        elseif (strpos($command, 'kemarin') !== false) $target = $target->modify('-1 day');
+        return $target->format('Y-m-d');
+    }
+
     private function waReportTypeOptions(): array
     {
         return [
             'OMZET_TODAY' => 'Omzet hari ini',
-            'PURCHASE_TODAY' => 'Rincian belanja hari ini',
-            'ADJUSTMENT_TODAY' => 'Rincian adjustment hari ini',
+            'PURCHASE_TODAY' => 'Purchase harian (belanja + SR)',
             'PO_SR_TODAY' => 'Pengajuan PO/SR divisi hari ini',
+            'SHIFT_TODAY' => 'Jadwal shift pegawai hari ini',
         ];
     }
+
+    private function waNotificationCommandMap(): array
+    {
+        require_once APPPATH . 'libraries/Module_notification.php';
+        return array_fill_keys(array_keys(Module_notification::events('WA')), true);
+    }
+
+    private function waNotificationCommandMenuLines(): string
+    {
+        require_once APPPATH . 'libraries/Module_notification.php';
+        $lines = [];
+        foreach (Module_notification::events('WA') as $eventCode => $title) {
+            $lines[] = '- *notif ' . $eventCode . '* - ' . $title;
+        }
+        return implode("\n", $lines);
+    }
+
+    private function buildWaNotificationSnapshotReport(string $eventCode, string $groupJid, ?string $date = null): string
+    {
+        if (!$this->db->table_exists('app_notification_queue')) return 'Data notifikasi belum tersedia.';
+        $query = $this->db->select('message_text')->from('app_notification_queue')
+            ->where('channel', 'WA')->where('event_code', $eventCode)->where('destination', $groupJid)
+            ->where_in('status', ['PENDING', 'SENT']);
+        if ($date !== null) {
+            $day = new DateTimeImmutable($date . ' 00:00:00', new DateTimeZone('Asia/Jakarta'));
+            $query->where('created_at >=', $day->format('Y-m-d H:i:s'))
+                ->where('created_at <', $day->modify('+1 day')->format('Y-m-d H:i:s'));
+        } else {
+            $query->where('created_at >=', (new DateTimeImmutable('first day of this month 00:00:00', new DateTimeZone('Asia/Jakarta')))->format('Y-m-d H:i:s'));
+        }
+        $row = $query->order_by('id', 'DESC')->limit(1)->get()->row_array();
+        $period = $date !== null ? 'tanggal ' . $this->waDateLabel($date) : 'bulan ini';
+        return $row ? trim((string)$row['message_text']) : 'Tidak ada data notifikasi ' . str_replace('_', ' ', strtolower($eventCode)) . ' ' . $period . ' untuk grup ini.';
+    }
+
+
 
     private function waCommandMenuMessage(string $groupName = ''): string
     {
@@ -3218,853 +3335,60 @@ class Whatsapp extends MY_Controller
             . "Ketik salah satu perintah berikut di grup:\n"
             . "1. *menu* - menampilkan daftar perintah.\n"
             . "2. *omzet* - mengirim laporan omzet hari ini.\n"
-            . "3. *belanja* - mengirim rincian belanja hari ini.\n"
+            . "3. *belanja* - mengirim rincian Purchase dan SR hari ini.\n"
             . "4. *adjustment* atau *penyesuaian* - mengirim rincian adjustment hari ini.\n"
-            . "5. *pengajuan* atau *po sr* - mengirim pengajuan PO/SR hari ini.\n"
+            . "   *penyusutan* - daftar penyusutan hari ini, terpisah bahan baku dan component; basis lot lintas bulan.\n"
+            . "5. *pengajuan* atau *po sr* - pengajuan PO/SR hari ini; *po* / *sr* memfilter jenisnya. Tambahkan *besok* atau *kemarin* untuk tanggal lain.\n"
             . "6. *keuangan* atau *saldo* - saldo rekening dan rekap mutasi hari ini.\n"
             . "7. *mutasi* - daftar mutasi rekening hari ini.\n"
             . "8. *hutang* atau *po belum bayar* - daftar purchase order yang belum PAID.\n"
             . "9. *stok kritis* - daftar stok nol/minus dan component di bawah min stok.\n"
+            . "9a. *stok nama bahan* - saldo live bahan baku/component, HPP, dan harga beli terakhir. Contoh: *stok fresh milk*, *stok bahan freshmilk*, *stok component base tea*.\n"
             . "10. *pos pending* - order POS aktif yang belum selesai/terposting.\n"
             . "11. *kas hari ini* - rekap mutasi kas/rekening hari ini.\n"
             . "12. *refund hari ini* - daftar refund hari ini.\n"
             . "13. *void hari ini* - daftar void hari ini.\n"
             . "14. *top produk* - produk terjual terbanyak hari ini.\n"
-            . "15. *absen bolong* - check-in/check-out yang belum lengkap.\n"
+            . "15. *absen bolong* - check-in/check-out belum lengkap bulan ini.\n"
             . "16. *pengajuan absen pending* - revisi absensi yang menunggu approval.\n"
             . "17. *stock missmatch* - mismatch stok vs lot bulan berjalan.\n"
             . "18. *stock minus* - stok negatif bulan berjalan.\n"
             . "19. *batch gagal* - batch component draft/gagal posting yang perlu dicek.\n"
             . "20. *queue pos* - queue commit stock POS pending/gagal.\n"
             . "21. *estimasi* - estimasi keuangan seperti halaman /finance-reports/financial-estimation.\n\n"
-            . "22. *mutasi bantuan* - format input mutasi IN/OUT/TRANSFER (khusus admin grup).\n\n"
-            . "Tambahkan kata *kemarin* untuk mengambil data kemarin. Contoh: *omzet kemarin*.\n"
+            . "22. *hpp naik* atau *harga naik* - kenaikan HPP/harga satuan hari ini.\n"
+            . "23. *mutasi bantuan* - format input mutasi IN/OUT/TRANSFER (khusus admin grup).\n"
+            . "24. *produk kosong* - produk POS aktif yang sedang habis, diringkas per divisi.\n"
+            . "25. *jadwal shift* - jadwal pegawai hari ini.\n"
+            . "26. *produksi hari ini* - ringkasan produksi component yang dikirim ke grup ini hari ini.\n"
+            . "27. Request notifikasi terakhir (snapshot, tidak memicu kirim baru):\n"
+            . $this->waNotificationCommandMenuLines() . "\n\n"
+            . "Tambahkan kata *kemarin* atau *besok* untuk mengganti tanggal. Contoh: *omzet kemarin*, *po besok*.\n"
             . "Untuk estimasi: *estimasi*, *estimasi bulan lalu*, *estimasi 2026-08*, atau *estimasi agustus 2026*.";
     }
 
-    private function buildWaFinanceSummaryReport(string $date): array
-    {
-        if (!$this->db->table_exists('fin_company_account') || !$this->db->table_exists('fin_account_mutation_log')) {
-            return ['title' => 'Keuangan ' . $this->waDateLabel($date), 'body' => 'Tabel rekening/mutasi belum tersedia.'];
-        }
 
-        $accounts = $this->db
-            ->select('id, account_code, account_name, account_type, current_balance')
-            ->from('fin_company_account')
-            ->where('is_active', 1)
-            ->order_by('account_code', 'ASC')
-            ->get()
-            ->result_array();
 
-        $summaryQuery = $this->db
-            ->select("COALESCE(SUM(CASE WHEN mutation_type = 'IN' THEN amount ELSE 0 END),0) AS total_in", false)
-            ->select("COALESCE(SUM(CASE WHEN mutation_type = 'OUT' THEN amount ELSE 0 END),0) AS total_out", false)
-            ->select('COUNT(*) AS mutation_count', false)
-            ->from('fin_account_mutation_log')
-            ->where('mutation_date', $date);
-        $this->applyEffectiveAccountMutationFilter($summaryQuery);
-        $summary = $summaryQuery
-            ->get()
-            ->row_array() ?: [];
 
-        $totalBalance = 0.0;
-        $lines = [];
-        $lines[] = '*Saldo Rekening Aktif*';
-        if (!$accounts) {
-            $lines[] = 'Belum ada rekening aktif.';
-        } else {
-            foreach ($accounts as $idx => $row) {
-                $balance = (float)($row['current_balance'] ?? 0);
-                $totalBalance += $balance;
-                $lines[] = ($idx + 1) . '. ' . (string)($row['account_code'] ?? '-') . ' - ' . (string)($row['account_name'] ?? '-') . ' (' . (string)($row['account_type'] ?? '-') . '): ' . $this->waMoney($balance);
-            }
-        }
 
-        $totalIn = (float)($summary['total_in'] ?? 0);
-        $totalOut = (float)($summary['total_out'] ?? 0);
-        $lines[] = '';
-        $lines[] = '*Rekap Mutasi ' . $this->waDateLabel($date) . '*';
-        $lines[] = 'Masuk: ' . $this->waMoney($totalIn);
-        $lines[] = 'Keluar: ' . $this->waMoney($totalOut);
-        $lines[] = 'Net: ' . $this->waMoney($totalIn - $totalOut);
-        $lines[] = 'Jumlah mutasi: ' . number_format((int)($summary['mutation_count'] ?? 0), 0, ',', '.');
-        $lines[] = '';
-        $lines[] = '*Total Saldo*: ' . $this->waMoney($totalBalance);
 
-        return ['title' => 'Keuangan ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
 
-    private function buildWaUnpaidPurchaseReport(): array
-    {
-        if (!$this->db->table_exists('pur_purchase_order')) {
-            return ['title' => 'PO Belum PAID', 'body' => 'Tabel purchase order belum tersedia.'];
-        }
 
-        $summaryRows = $this->db
-            ->select('po.status, COUNT(*) AS po_count, COALESCE(SUM(po.grand_total),0) AS total', false)
-            ->from('pur_purchase_order po')
-            ->where_not_in('po.status', ['DRAFT', 'REJECTED', 'VOID', 'PAID'])
-            ->group_by('po.status')
-            ->order_by('po.status', 'ASC')
-            ->get()
-            ->result_array();
 
-        $rows = $this->db
-            ->select('po.po_no, po.request_date, po.status, po.grand_total, pt.type_name AS purchase_type_name, v.vendor_name')
-            ->from('pur_purchase_order po')
-            ->join('mst_purchase_type pt', 'pt.id = po.purchase_type_id', 'left')
-            ->join('mst_vendor v', 'v.id = po.vendor_id', 'left')
-            ->where_not_in('po.status', ['DRAFT', 'REJECTED', 'VOID', 'PAID'])
-            ->order_by('po.request_date', 'ASC')
-            ->order_by('po.id', 'ASC')
-            ->limit(20)
-            ->get()
-            ->result_array();
 
-        $grandTotal = 0.0;
-        $grandCount = 0;
-        $lines = [];
-        $lines[] = '*Rekap Status*';
-        if (!$summaryRows) {
-            $lines[] = 'Tidak ada PO belum PAID.';
-        } else {
-            foreach ($summaryRows as $row) {
-                $count = (int)($row['po_count'] ?? 0);
-                $total = (float)($row['total'] ?? 0);
-                $grandCount += $count;
-                $grandTotal += $total;
-                $lines[] = '- ' . (string)($row['status'] ?? '-') . ': ' . number_format($count, 0, ',', '.') . ' PO · ' . $this->waMoney($total);
-            }
-        }
-        $lines[] = '';
-        $lines[] = '*Total belum PAID*: ' . number_format($grandCount, 0, ',', '.') . ' PO · ' . $this->waMoney($grandTotal);
-        $lines[] = '';
-        if ($rows) {
-            $lines[] = '*Detail tertua*';
-            foreach ($rows as $idx => $row) {
-                $lines[] = ($idx + 1) . '. ' . (string)($row['po_no'] ?? '-') . ' · ' . $this->waDateLabel((string)($row['request_date'] ?? date('Y-m-d'))) . ' · ' . (string)($row['status'] ?? '-') . ' · ' . trim((string)($row['purchase_type_name'] ?? '-')) . ' · ' . trim((string)($row['vendor_name'] ?? '-')) . ' · ' . $this->waMoney((float)($row['grand_total'] ?? 0));
-            }
-            if ($grandCount > 20) {
-                $lines[] = '...dan ' . number_format($grandCount - 20, 0, ',', '.') . ' PO lain.';
-            }
-        }
 
-        return ['title' => 'PO Belum PAID', 'body' => implode("\n", $lines)];
-    }
 
-    private function buildWaFinanceMutationReport(string $date): array
-    {
-        if (!$this->db->table_exists('fin_company_account') || !$this->db->table_exists('fin_account_mutation_log')) {
-            return ['title' => 'Mutasi Rekening ' . $this->waDateLabel($date), 'body' => 'Tabel rekening/mutasi belum tersedia.'];
-        }
 
-        $summaryQuery = $this->db
-            ->select("COALESCE(SUM(CASE WHEN l.mutation_type = 'IN' THEN l.amount ELSE 0 END),0) AS total_in", false)
-            ->select("COALESCE(SUM(CASE WHEN l.mutation_type = 'OUT' THEN l.amount ELSE 0 END),0) AS total_out", false)
-            ->select('COUNT(*) AS mutation_count', false)
-            ->from('fin_account_mutation_log l')
-            ->where('l.mutation_date', $date);
-        $this->applyEffectiveAccountMutationFilter($summaryQuery, 'l');
-        $summary = $summaryQuery
-            ->get()
-            ->row_array() ?: [];
 
-        $rowsQuery = $this->db
-            ->select('l.*, a.account_code, a.account_name')
-            ->from('fin_account_mutation_log l')
-            ->join('fin_company_account a', 'a.id = l.account_id', 'left')
-            ->where('l.mutation_date', $date)
-            ->order_by('l.created_at', 'DESC')
-            ->order_by('l.id', 'DESC');
-        $this->applyEffectiveAccountMutationFilter($rowsQuery, 'l');
-        $rows = $rowsQuery
-            ->limit(15)
-            ->get()
-            ->result_array();
 
-        $totalIn = (float)($summary['total_in'] ?? 0);
-        $totalOut = (float)($summary['total_out'] ?? 0);
-        $lines = [];
-        $lines[] = 'Masuk: ' . $this->waMoney($totalIn);
-        $lines[] = 'Keluar: ' . $this->waMoney($totalOut);
-        $lines[] = 'Net: ' . $this->waMoney($totalIn - $totalOut);
-        $lines[] = 'Jumlah: ' . number_format((int)($summary['mutation_count'] ?? 0), 0, ',', '.') . ' mutasi';
-        $lines[] = '';
-        if (!$rows) {
-            $lines[] = 'Belum ada mutasi pada tanggal ini.';
-        } else {
-            $lines[] = '*Detail terakhir*';
-            foreach ($rows as $idx => $row) {
-                $note = trim((string)($row['notes'] ?? ''));
-                $ref = trim((string)($row['ref_no'] ?? ''));
-                $tail = [];
-                if ($ref !== '') {
-                    $tail[] = 'Ref: ' . $ref;
-                }
-                if ($note !== '') {
-                    $tail[] = $note;
-                }
-                $lines[] = ($idx + 1) . '. ' . (string)($row['account_code'] ?? '-') . ' ' . (string)($row['account_name'] ?? '-') . ' · ' . (string)($row['mutation_type'] ?? '-') . ' ' . $this->waMoney((float)($row['amount'] ?? 0)) . ' · Saldo ' . $this->waMoney((float)($row['balance_after'] ?? 0)) . (count($tail) ? ' · ' . implode(' · ', $tail) : '');
-            }
-            if ((int)($summary['mutation_count'] ?? 0) > 15) {
-                $lines[] = '...dan ' . number_format(((int)$summary['mutation_count']) - 15, 0, ',', '.') . ' mutasi lain.';
-            }
-        }
 
-        return ['title' => 'Mutasi Rekening ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
 
-    private function buildWaFinancialEstimationReport(string $command, string $date): array
-    {
-        if (!file_exists(APPPATH . 'models/Finance_report_model.php')) {
-            return ['title' => 'Estimasi Keuangan', 'body' => 'Model estimasi keuangan belum tersedia.'];
-        }
 
-        [$year, $month] = $this->waResolveMonthYearFromCommand($command, $date);
-        $this->load->model('Finance_report_model');
-        $report = $this->Finance_report_model->financial_estimation_report($year, $month);
-        $overview = (array)($report['overview'] ?? []);
-        $rows = (array)($report['rows'] ?? []);
-        $label = (string)($report['month_label'] ?? date('F Y', strtotime(sprintf('%04d-%02d-01', $year, $month))));
 
-        $lines = [];
-        $lines[] = '*Ringkasan*';
-        $lines[] = 'Total Penjualan: ' . $this->waMoney2((float)($overview['total_sales'] ?? 0));
-        $lines[] = 'Refund: ' . $this->waMoney2((float)($overview['total_refund'] ?? 0));
-        $lines[] = 'Pengeluaran: ' . $this->waMoney2((float)($overview['total_expense'] ?? 0));
-        $lines[] = 'Pendapatan Kotor: ' . $this->waMoney2((float)($overview['total_gross_profit'] ?? 0));
-        $lines[] = 'Estimasi Gaji: ' . $this->waMoney2((float)($overview['total_salary'] ?? 0));
-        $lines[] = '*Estimasi Profit Bersih*: ' . $this->waMoney2((float)($overview['total_final_profit'] ?? 0));
-        $lines[] = 'Data absen: ' . number_format((int)($overview['attendance_days_with_data'] ?? 0), 0, ',', '.') . '/' . number_format((int)($overview['days_in_month'] ?? 0), 0, ',', '.') . ' hari';
 
-        $activeRows = [];
-        foreach ($rows as $row) {
-            $hasValue = abs((float)($row['sales_total'] ?? 0)) > 0.001
-                || abs((float)($row['refund_total'] ?? 0)) > 0.001
-                || abs((float)($row['expense_total'] ?? 0)) > 0.001
-                || abs((float)($row['salary_total'] ?? 0)) > 0.001;
-            if ($hasValue) {
-                $activeRows[] = $row;
-            }
-        }
 
-        $lines[] = '';
-        $lines[] = '*Rincian Harian*';
-        if (!$activeRows) {
-            $lines[] = 'Belum ada aktivitas keuangan pada periode ini.';
-        } else {
-            foreach ($activeRows as $idx => $row) {
-                $parts = [];
-                $parts[] = 'Jual ' . $this->waMoney2((float)($row['sales_total'] ?? 0));
-                if (abs((float)($row['refund_total'] ?? 0)) > 0.001) {
-                    $parts[] = 'Refund ' . $this->waMoney2((float)($row['refund_total'] ?? 0));
-                }
-                $parts[] = 'Keluar ' . $this->waMoney2((float)($row['expense_total'] ?? 0));
-                $parts[] = 'Gaji ' . $this->waMoney2((float)($row['salary_total'] ?? 0));
-                $parts[] = 'Final ' . $this->waMoney2((float)($row['final_profit'] ?? 0));
-                $lines[] = ($idx + 1) . '. ' . $this->waDateLabel((string)($row['date'] ?? '')) . ' · ' . implode(' · ', $parts);
-            }
-        }
 
-        $lines[] = '';
-        $lines[] = '*Total Periode*';
-        $lines[] = 'Jumlah hari beraktivitas: ' . number_format(count($activeRows), 0, ',', '.') . ' hari';
-        $lines[] = 'Penjualan: ' . $this->waMoney2((float)($overview['total_sales'] ?? 0));
-        $lines[] = 'Refund: ' . $this->waMoney2((float)($overview['total_refund'] ?? 0));
-        $lines[] = 'Penjualan Bersih: ' . $this->waMoney2((float)($overview['total_sales'] ?? 0) - (float)($overview['total_refund'] ?? 0));
-        $lines[] = 'Pengeluaran: ' . $this->waMoney2((float)($overview['total_expense'] ?? 0));
-        $lines[] = 'Estimasi Gaji: ' . $this->waMoney2((float)($overview['total_salary'] ?? 0));
-        $lines[] = 'Estimasi Profit Bersih: ' . $this->waMoney2((float)($overview['total_final_profit'] ?? 0));
 
-        return ['title' => 'Estimasi Keuangan ' . $label, 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaCriticalStockReport(string $date): array
-    {
-        $month = date('Y-m-01', strtotime($date));
-        $lines = [];
-
-        if ($this->db->table_exists('inv_division_monthly_stock')) {
-            $rows = $this->db->query("
-                SELECT COALESCE(m.material_name, i.item_name, s.profile_name, '-') AS name,
-                       COALESCE(d.code, CONCAT('DIV-', s.division_id)) AS division_code,
-                       s.destination_type,
-                       s.closing_qty_content AS qty,
-                       s.profile_content_uom_code AS uom
-                FROM inv_division_monthly_stock s
-                LEFT JOIN mst_operational_division d ON d.id = s.division_id
-                LEFT JOIN mst_item i ON i.id = s.item_id
-                LEFT JOIN mst_material m ON m.id = COALESCE(s.material_id, i.material_id)
-                WHERE s.month_key = ?
-                  AND COALESCE(s.destination_type, '') <> 'OTHER'
-                  AND COALESCE(s.closing_qty_content, 0) <= 0
-                ORDER BY s.closing_qty_content ASC, name ASC
-                LIMIT 8
-            ", [$month])->result_array();
-            $lines[] = '*Bahan baku divisi <= 0*';
-            $lines = array_merge($lines, $this->waFormatStockRows($rows));
-            $lines[] = '';
-        }
-
-        if ($this->db->table_exists('inv_warehouse_monthly_stock')) {
-            $rows = $this->db->query("
-                SELECT COALESCE(m.material_name, i.item_name, s.profile_name, '-') AS name,
-                       'GUDANG' AS division_code,
-                       '' AS destination_type,
-                       s.closing_qty_content AS qty,
-                       s.profile_content_uom_code AS uom
-                FROM inv_warehouse_monthly_stock s
-                LEFT JOIN mst_item i ON i.id = s.item_id
-                LEFT JOIN mst_material m ON m.id = COALESCE(s.material_id, i.material_id)
-                WHERE s.month_key = ?
-                  AND COALESCE(s.closing_qty_content, 0) <= 0
-                ORDER BY s.closing_qty_content ASC, name ASC
-                LIMIT 8
-            ", [$month])->result_array();
-            $lines[] = '*Gudang <= 0*';
-            $lines = array_merge($lines, $this->waFormatStockRows($rows));
-            $lines[] = '';
-        }
-
-        if ($this->db->table_exists('inv_component_monthly_stock')) {
-            $rows = $this->db->query("
-                SELECT c.component_name AS name,
-                       COALESCE(d.code, CONCAT('DIV-', s.division_id)) AS division_code,
-                       s.location_type AS destination_type,
-                       s.closing_qty AS qty,
-                       u.code AS uom,
-                       COALESCE(c.min_stock, 0) AS min_stock
-                FROM inv_component_monthly_stock s
-                JOIN mst_component c ON c.id = s.component_id
-                LEFT JOIN mst_operational_division d ON d.id = s.division_id
-                LEFT JOIN mst_uom u ON u.id = s.uom_id
-                WHERE s.month_key = ?
-                  AND c.is_active = 1
-                  AND COALESCE(s.closing_qty, 0) <= COALESCE(c.min_stock, 0)
-                ORDER BY s.closing_qty ASC, c.component_name ASC
-                LIMIT 10
-            ", [$month])->result_array();
-            $lines[] = '*Base/Prepare <= min stock*';
-            if (!$rows) {
-                $lines[] = 'Tidak ada stok kritis.';
-            } else {
-                foreach ($rows as $idx => $row) {
-                    $lines[] = ($idx + 1) . '. ' . (string)$row['name'] . ' · ' . (string)$row['division_code'] . '/' . (string)$row['destination_type'] . ' · stok ' . $this->waNumber((float)$row['qty']) . ' ' . (string)$row['uom'] . ' · min ' . $this->waNumber((float)$row['min_stock']);
-                }
-            }
-        }
-
-        return ['title' => 'Stok Kritis ' . date('F Y', strtotime($month)), 'body' => trim(implode("\n", $lines))];
-    }
-
-    private function buildWaPosPendingReport(string $date): array
-    {
-        if (!$this->db->table_exists('pos_order')) {
-            return ['title' => 'POS Pending ' . $this->waDateLabel($date), 'body' => 'Tabel POS belum tersedia.'];
-        }
-
-        $summary = $this->db->query("
-            SELECT status, stock_commit_status, COUNT(*) AS total, COALESCE(SUM(grand_total),0) AS amount
-            FROM pos_order
-            WHERE DATE(COALESCE(ordered_at, created_at)) = ?
-              AND status NOT IN ('PAID','VOID','REFUND_FULL')
-            GROUP BY status, stock_commit_status
-            ORDER BY total DESC
-        ", [$date])->result_array();
-        $rows = $this->db->query("
-            SELECT order_no, customer_name, service_type, status, stock_commit_status, grand_total, ordered_at
-            FROM pos_order
-            WHERE DATE(COALESCE(ordered_at, created_at)) = ?
-              AND status NOT IN ('PAID','VOID','REFUND_FULL')
-            ORDER BY ordered_at ASC, id ASC
-            LIMIT 15
-        ", [$date])->result_array();
-
-        $lines = ['*Rekap*'];
-        if (!$summary) {
-            $lines[] = 'Tidak ada order POS pending.';
-        } else {
-            foreach ($summary as $row) {
-                $lines[] = '- ' . (string)$row['status'] . ' / stok ' . (string)$row['stock_commit_status'] . ': ' . number_format((int)$row['total'], 0, ',', '.') . ' order · ' . $this->waMoney((float)$row['amount']);
-            }
-        }
-        $lines[] = '';
-        $lines[] = '*Detail*';
-        $lines = array_merge($lines, $this->waFormatPosOrderRows($rows));
-        return ['title' => 'POS Pending ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaCashTodayReport(string $date): array
-    {
-        if (!$this->db->table_exists('fin_account_mutation_log')) {
-            return ['title' => 'Kas Hari Ini ' . $this->waDateLabel($date), 'body' => 'Tabel mutasi rekening belum tersedia.'];
-        }
-        $effectiveMutationFilter = $this->effectiveAccountMutationSqlFilter('l');
-        $rows = $this->db->query("
-            SELECT a.account_code, a.account_name,
-                   COALESCE(SUM(CASE WHEN l.mutation_type = 'IN' THEN l.amount ELSE 0 END),0) AS total_in,
-                   COALESCE(SUM(CASE WHEN l.mutation_type = 'OUT' THEN l.amount ELSE 0 END),0) AS total_out,
-                   COUNT(l.id) AS mutation_count
-            FROM fin_company_account a
-            LEFT JOIN fin_account_mutation_log l ON l.account_id = a.id AND l.mutation_date = ?
-                $effectiveMutationFilter
-            WHERE a.is_active = 1
-            GROUP BY a.id
-            HAVING mutation_count > 0 OR total_in <> 0 OR total_out <> 0
-            ORDER BY a.account_code ASC
-        ", [$date])->result_array();
-        $totalIn = 0.0;
-        $totalOut = 0.0;
-        $lines = [];
-        if (!$rows) {
-            $lines[] = 'Belum ada mutasi kas/rekening pada tanggal ini.';
-        } else {
-            foreach ($rows as $idx => $row) {
-                $in = (float)$row['total_in'];
-                $out = (float)$row['total_out'];
-                $totalIn += $in;
-                $totalOut += $out;
-                $lines[] = ($idx + 1) . '. ' . (string)$row['account_name'] . ' · Masuk ' . $this->waMoney($in) . ' · Keluar ' . $this->waMoney($out) . ' · Net ' . $this->waMoney($in - $out);
-            }
-            $lines[] = '';
-            $lines[] = '*Total Masuk*: ' . $this->waMoney($totalIn);
-            $lines[] = '*Total Keluar*: ' . $this->waMoney($totalOut);
-            $lines[] = '*Net*: ' . $this->waMoney($totalIn - $totalOut);
-        }
-        return ['title' => 'Kas Hari Ini ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaRefundTodayReport(string $date): array
-    {
-        if (!$this->db->table_exists('pos_refund')) {
-            return ['title' => 'Refund Hari Ini ' . $this->waDateLabel($date), 'body' => 'Tabel refund belum tersedia.'];
-        }
-        $summary = $this->db->query("
-            SELECT COUNT(*) AS total_count, COALESCE(SUM(refund_amount),0) AS total_amount
-            FROM pos_refund
-            WHERE DATE(COALESCE(refunded_at, created_at)) = ?
-              AND refund_status = 'POSTED'
-        ", [$date])->row_array() ?: [];
-        $rows = $this->db->query("
-            SELECT r.refund_no, r.refund_amount, r.reason, r.return_to_stock, o.order_no, o.customer_name, r.refunded_at
-            FROM pos_refund r
-            LEFT JOIN pos_order o ON o.id = r.order_id
-            WHERE DATE(COALESCE(r.refunded_at, r.created_at)) = ?
-              AND r.refund_status = 'POSTED'
-            ORDER BY r.refunded_at DESC, r.id DESC
-            LIMIT 15
-        ", [$date])->result_array();
-        $lines = [
-            'Total refund: ' . number_format((int)($summary['total_count'] ?? 0), 0, ',', '.') . ' transaksi',
-            'Nilai refund: ' . $this->waMoney((float)($summary['total_amount'] ?? 0)),
-            '',
-            '*Detail*'
-        ];
-        if (!$rows) {
-            $lines[] = 'Tidak ada refund hari ini.';
-        } else {
-            foreach ($rows as $idx => $row) {
-                $lines[] = ($idx + 1) . '. ' . (string)($row['order_no'] ?: $row['refund_no']) . ' · ' . trim((string)($row['customer_name'] ?: '-')) . ' · ' . $this->waMoney((float)$row['refund_amount']) . ' · stok ' . ((int)$row['return_to_stock'] ? 'dikembalikan' : 'tidak dikembalikan') . ' · ' . trim((string)($row['reason'] ?: '-'));
-            }
-        }
-        return ['title' => 'Refund Hari Ini ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaVoidTodayReport(string $date): array
-    {
-        if (!$this->db->table_exists('pos_void')) {
-            return ['title' => 'Void Hari Ini ' . $this->waDateLabel($date), 'body' => 'Tabel void belum tersedia.'];
-        }
-        $summary = $this->db->query("
-            SELECT COUNT(*) AS total_count, COALESCE(SUM(amount_void),0) AS total_amount
-            FROM pos_void
-            WHERE DATE(created_at) = ?
-        ", [$date])->row_array() ?: [];
-        $rows = $this->db->query("
-            SELECT void_no, order_no_snapshot, member_name_snapshot, void_scope, return_to_stock, amount_void, reason, created_at
-            FROM pos_void
-            WHERE DATE(created_at) = ?
-            ORDER BY created_at DESC, id DESC
-            LIMIT 15
-        ", [$date])->result_array();
-        $lines = [
-            'Total void: ' . number_format((int)($summary['total_count'] ?? 0), 0, ',', '.') . ' transaksi',
-            'Nilai void: ' . $this->waMoney((float)($summary['total_amount'] ?? 0)),
-            '',
-            '*Detail*'
-        ];
-        if (!$rows) {
-            $lines[] = 'Tidak ada void hari ini.';
-        } else {
-            foreach ($rows as $idx => $row) {
-                $lines[] = ($idx + 1) . '. ' . (string)($row['order_no_snapshot'] ?: $row['void_no']) . ' · ' . trim((string)($row['member_name_snapshot'] ?: '-')) . ' · ' . (string)$row['void_scope'] . ' · ' . $this->waMoney((float)$row['amount_void']) . ' · stok ' . ((int)$row['return_to_stock'] ? 'dikembalikan' : 'tidak dikembalikan') . ' · ' . trim((string)($row['reason'] ?: '-'));
-            }
-        }
-        return ['title' => 'Void Hari Ini ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaTopProductReport(string $date): array
-    {
-        if (!$this->db->table_exists('pos_order_line')) {
-            return ['title' => 'Top Produk ' . $this->waDateLabel($date), 'body' => 'Tabel penjualan produk belum tersedia.'];
-        }
-        $rows = $this->db->query("
-            SELECT p.product_name, COALESCE(pd.name, '-') AS division_name,
-                   COALESCE(SUM(l.qty),0) AS qty, COALESCE(SUM(l.net_amount),0) AS net_amount
-            FROM pos_order_line l
-            JOIN pos_order o ON o.id = l.order_id
-            LEFT JOIN mst_product p ON p.id = l.product_id
-            LEFT JOIN mst_product_division pd ON pd.id = p.product_division_id
-            WHERE DATE(COALESCE(o.paid_at, o.ordered_at, o.created_at)) = ?
-              AND o.status IN ('PAID','REFUND_PARTIAL')
-              AND COALESCE(l.line_status, '') <> 'VOID'
-              AND COALESCE(l.line_type, 'PRODUCT') <> 'BUNDLE_ITEM'
-            GROUP BY p.id, p.product_name, pd.name
-            ORDER BY qty DESC, net_amount DESC
-            LIMIT 20
-        ", [$date])->result_array();
-        $lines = [];
-        if (!$rows) {
-            $lines[] = 'Belum ada produk terjual berstatus PAID.';
-        } else {
-            foreach ($rows as $idx => $row) {
-                $lines[] = ($idx + 1) . '. ' . (string)($row['product_name'] ?: '-') . ' · ' . (string)$row['division_name'] . ' · ' . $this->waNumber((float)$row['qty']) . ' porsi · ' . $this->waMoney((float)$row['net_amount']);
-            }
-        }
-        return ['title' => 'Top Produk ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaMissingAttendanceReport(string $date): array
-    {
-        if (!$this->db->table_exists('att_daily')) {
-            return ['title' => 'Absen Bolong', 'body' => 'Tabel absensi harian belum tersedia.'];
-        }
-
-        $baseSql = "
-            FROM att_daily d
-            JOIN org_employee e ON e.id = d.employee_id
-            LEFT JOIN att_shift s ON s.id = d.shift_id
-            WHERE d.attendance_date <= CURDATE()
-              AND e.is_active = 1
-              AND d.attendance_status NOT IN ('OFF','HOLIDAY','LEAVE','SICK')
-              AND (
-                (
-                  d.checkin_at IS NULL
-                  AND (
-                    (s.id IS NOT NULL AND STR_TO_DATE(CONCAT(d.attendance_date, ' ', s.start_time), '%Y-%m-%d %H:%i:%s') <= NOW())
-                    OR (s.id IS NULL AND d.attendance_date < CURDATE())
-                  )
-                )
-                OR
-                (
-                  d.checkout_at IS NULL
-                  AND (
-                    (
-                      s.id IS NOT NULL
-                      AND DATE_ADD(
-                        STR_TO_DATE(CONCAT(d.attendance_date, ' ', s.end_time), '%Y-%m-%d %H:%i:%s'),
-                        INTERVAL COALESCE(s.is_overnight, 0) DAY
-                      ) <= NOW()
-                    )
-                    OR (s.id IS NULL AND d.attendance_date < CURDATE())
-                  )
-                )
-              )
-        ";
-
-        $countRow = $this->db->query("SELECT COUNT(*) AS total " . $baseSql)->row_array() ?: [];
-        $rows = $this->db->query("
-            SELECT e.employee_name,
-                   d.attendance_date,
-                   s.shift_name,
-                   s.start_time,
-                   s.end_time,
-                   s.is_overnight,
-                   d.attendance_status,
-                   d.checkin_at,
-                   d.checkout_at,
-                   CASE
-                     WHEN d.checkin_at IS NULL
-                       AND (
-                         (s.id IS NOT NULL AND STR_TO_DATE(CONCAT(d.attendance_date, ' ', s.start_time), '%Y-%m-%d %H:%i:%s') <= NOW())
-                         OR (s.id IS NULL AND d.attendance_date < CURDATE())
-                       )
-                     THEN 1 ELSE 0
-                   END AS missing_checkin_due,
-                   CASE
-                     WHEN d.checkout_at IS NULL
-                       AND (
-                         (
-                           s.id IS NOT NULL
-                           AND DATE_ADD(
-                             STR_TO_DATE(CONCAT(d.attendance_date, ' ', s.end_time), '%Y-%m-%d %H:%i:%s'),
-                             INTERVAL COALESCE(s.is_overnight, 0) DAY
-                           ) <= NOW()
-                         )
-                         OR (s.id IS NULL AND d.attendance_date < CURDATE())
-                       )
-                     THEN 1 ELSE 0
-                   END AS missing_checkout_due
-            " . $baseSql . "
-            ORDER BY d.attendance_date DESC, e.employee_name ASC
-            LIMIT 50
-        ")->result_array();
-        $lines = [];
-        if (!$rows) {
-            $lines[] = 'Tidak ada absen masuk/pulang yang sudah melewati jadwal.';
-        } else {
-            $total = (int)($countRow['total'] ?? count($rows));
-            $lines[] = 'Total overdue: ' . number_format($total, 0, ',', '.') . ' baris';
-            $lines[] = '';
-            foreach ($rows as $idx => $row) {
-                $miss = [];
-                if ((int)($row['missing_checkin_due'] ?? 0) === 1) {
-                    $miss[] = 'check-in';
-                }
-                if ((int)($row['missing_checkout_due'] ?? 0) === 1) {
-                    $miss[] = 'check-out';
-                }
-                $shiftTime = '';
-                if (!empty($row['start_time']) || !empty($row['end_time'])) {
-                    $shiftTime = ' (' . substr((string)($row['start_time'] ?? ''), 0, 5) . '-' . substr((string)($row['end_time'] ?? ''), 0, 5) . ')';
-                }
-                $lines[] = ($idx + 1) . '. ' . $this->waDateLabel((string)$row['attendance_date']) . ' · ' . (string)$row['employee_name'] . ' · ' . trim((string)($row['shift_name'] ?: '-')) . $shiftTime . ' · belum ' . implode(' & ', $miss);
-            }
-            if ($total > count($rows)) {
-                $lines[] = '...dan ' . number_format($total - count($rows), 0, ',', '.') . ' baris lain.';
-            }
-        }
-        return ['title' => 'Absen Bolong Overdue', 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaPendingAttendanceRequestReport(): array
-    {
-        if (!$this->db->table_exists('att_pending_request')) {
-            return ['title' => 'Pengajuan Absen Pending', 'body' => 'Tabel pengajuan absen belum tersedia.'];
-        }
-        $rows = $this->db->query("
-            SELECT r.request_date, r.request_type, r.reason, r.created_at, e.employee_name
-            FROM att_pending_request r
-            JOIN org_employee e ON e.id = r.employee_id
-            WHERE r.status = 'PENDING'
-            ORDER BY r.request_date ASC, r.id ASC
-            LIMIT 30
-        ")->result_array();
-        $lines = [];
-        if (!$rows) {
-            $lines[] = 'Tidak ada pengajuan absen pending.';
-        } else {
-            foreach ($rows as $idx => $row) {
-                $lines[] = ($idx + 1) . '. ' . $this->waDateLabel((string)$row['request_date']) . ' · ' . (string)$row['employee_name'] . ' · ' . (string)$row['request_type'] . ' · ' . trim((string)($row['reason'] ?: '-'));
-            }
-        }
-        return ['title' => 'Pengajuan Absen Pending', 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaStockMismatchReport(string $date): array
-    {
-        $month = date('Y-m-01', strtotime($date));
-        $dateFrom = $month;
-        $dateTo = date('Y-m-t', strtotime($month));
-        $lines = [];
-
-        $division = $this->db->query("
-            SELECT COALESCE(m.material_name, i.item_name, s.profile_name, '-') AS name,
-                   COALESCE(d.code, CONCAT('DIV-', s.division_id)) AS division_code,
-                   s.destination_type,
-                   s.closing_qty_content AS stock_qty,
-                   COALESCE(l.lot_qty, 0) AS lot_qty,
-                   s.total_value AS stock_value,
-                   COALESCE(l.lot_value, 0) AS lot_value
-            FROM inv_division_monthly_stock s
-            LEFT JOIN (
-                SELECT division_id, destination_type, material_id, profile_key,
-                       SUM(qty_balance) AS lot_qty,
-                       SUM(qty_balance * unit_cost) AS lot_value
-                FROM inv_material_fifo_lot
-                WHERE location_scope = 'DIVISION'
-                  AND status = 'OPEN'
-                  AND qty_balance > 0
-                  AND receipt_date BETWEEN ? AND ?
-                GROUP BY division_id, destination_type, material_id, profile_key
-            ) l ON l.division_id = s.division_id
-               AND l.destination_type = s.destination_type
-               AND l.material_id = s.material_id
-               AND l.profile_key = s.profile_key
-            LEFT JOIN mst_operational_division d ON d.id = s.division_id
-            LEFT JOIN mst_item i ON i.id = s.item_id
-            LEFT JOIN mst_material m ON m.id = COALESCE(s.material_id, i.material_id)
-            WHERE s.month_key = ?
-              AND COALESCE(s.destination_type, '') <> 'OTHER'
-              AND COALESCE(s.closing_qty_content, 0) >= 0
-              AND (ABS(COALESCE(s.closing_qty_content,0) - COALESCE(l.lot_qty,0)) > 0.01
-                   OR ABS(COALESCE(s.total_value,0) - COALESCE(l.lot_value,0)) > 1)
-            ORDER BY ABS(COALESCE(s.closing_qty_content,0) - COALESCE(l.lot_qty,0)) DESC
-            LIMIT 10
-        ", [$dateFrom, $dateTo, $month])->result_array();
-
-        $component = $this->db->query("
-            SELECT c.component_name AS name,
-                   COALESCE(d.code, CONCAT('DIV-', s.division_id)) AS division_code,
-                   s.location_type AS destination_type,
-                   s.closing_qty AS stock_qty,
-                   COALESCE(l.lot_qty, 0) AS lot_qty,
-                   s.total_value AS stock_value,
-                   COALESCE(l.lot_value, 0) AS lot_value
-            FROM inv_component_monthly_stock s
-            JOIN mst_component c ON c.id = s.component_id
-            LEFT JOIN (
-                SELECT division_id, location_type, component_id,
-                       SUM(qty_balance) AS lot_qty,
-                       SUM(qty_balance * unit_cost) AS lot_value
-                FROM inv_component_lot
-                WHERE status = 'OPEN'
-                  AND qty_balance > 0
-                  AND receipt_date BETWEEN ? AND ?
-                GROUP BY division_id, location_type, component_id
-            ) l ON l.division_id = s.division_id
-               AND l.location_type = s.location_type
-               AND l.component_id = s.component_id
-            LEFT JOIN mst_operational_division d ON d.id = s.division_id
-            WHERE s.month_key = ?
-              AND c.is_active = 1
-              AND COALESCE(s.closing_qty, 0) >= 0
-              AND (ABS(COALESCE(s.closing_qty,0) - COALESCE(l.lot_qty,0)) > 0.01
-                   OR ABS(COALESCE(s.total_value,0) - COALESCE(l.lot_value,0)) > 1)
-            ORDER BY ABS(COALESCE(s.closing_qty,0) - COALESCE(l.lot_qty,0)) DESC
-            LIMIT 10
-        ", [$dateFrom, $dateTo, $month])->result_array();
-
-        $lines[] = '*Bahan baku divisi*';
-        $lines = array_merge($lines, $this->waFormatMismatchRows($division));
-        $lines[] = '';
-        $lines[] = '*Component*';
-        $lines = array_merge($lines, $this->waFormatMismatchRows($component));
-        return ['title' => 'Stock Mismatch ' . date('F Y', strtotime($month)), 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaStockMinusReport(string $date): array
-    {
-        $month = date('Y-m-01', strtotime($date));
-        $queries = [
-            'Gudang' => "SELECT COALESCE(m.material_name, i.item_name, s.profile_name, '-') AS name, 'GUDANG' AS division_code, '' AS destination_type, s.closing_qty_content AS qty, s.profile_content_uom_code AS uom FROM inv_warehouse_monthly_stock s LEFT JOIN mst_item i ON i.id=s.item_id LEFT JOIN mst_material m ON m.id=COALESCE(s.material_id,i.material_id) WHERE s.month_key=? AND COALESCE(s.closing_qty_content,0)<0 ORDER BY s.closing_qty_content ASC LIMIT 8",
-            'Bahan baku divisi' => "SELECT COALESCE(m.material_name, i.item_name, s.profile_name, '-') AS name, COALESCE(d.code, CONCAT('DIV-',s.division_id)) AS division_code, s.destination_type, s.closing_qty_content AS qty, s.profile_content_uom_code AS uom FROM inv_division_monthly_stock s LEFT JOIN mst_operational_division d ON d.id=s.division_id LEFT JOIN mst_item i ON i.id=s.item_id LEFT JOIN mst_material m ON m.id=COALESCE(s.material_id,i.material_id) WHERE s.month_key=? AND COALESCE(s.destination_type,'')<>'OTHER' AND COALESCE(s.closing_qty_content,0)<0 ORDER BY s.closing_qty_content ASC LIMIT 8",
-            'Component' => "SELECT c.component_name AS name, COALESCE(d.code, CONCAT('DIV-',s.division_id)) AS division_code, s.location_type AS destination_type, s.closing_qty AS qty, u.code AS uom FROM inv_component_monthly_stock s JOIN mst_component c ON c.id=s.component_id LEFT JOIN mst_operational_division d ON d.id=s.division_id LEFT JOIN mst_uom u ON u.id=s.uom_id WHERE s.month_key=? AND c.is_active=1 AND COALESCE(s.closing_qty,0)<0 ORDER BY s.closing_qty ASC LIMIT 8",
-        ];
-        $lines = [];
-        foreach ($queries as $label => $sql) {
-            $lines[] = '*' . $label . '*';
-            $rows = $this->db->query($sql, [$month])->result_array();
-            $lines = array_merge($lines, $this->waFormatStockRows($rows));
-            $lines[] = '';
-        }
-        return ['title' => 'Stock Minus ' . date('F Y', strtotime($month)), 'body' => trim(implode("\n", $lines))];
-    }
-
-    private function buildWaBatchFailedReport(string $date): array
-    {
-        if (!$this->db->table_exists('inv_component_batch')) {
-            return ['title' => 'Batch Gagal ' . $this->waDateLabel($date), 'body' => 'Tabel batch component belum tersedia.'];
-        }
-        $rows = $this->db->query("
-            SELECT b.batch_no, b.batch_date, b.location_type, b.output_qty, b.status, b.notes, c.component_name
-            FROM inv_component_batch b
-            LEFT JOIN mst_component c ON c.id = b.component_id
-            WHERE (b.batch_date = ? OR DATE(COALESCE(b.updated_at, b.created_at)) = ?)
-              AND b.status = 'DRAFT'
-            ORDER BY b.updated_at DESC, b.id DESC
-            LIMIT 15
-        ", [$date, $date])->result_array();
-        $lines = ['Tabel batch tidak punya status FAILED. Berikut batch DRAFT hari ini yang belum terposting.'];
-        if (!$rows) {
-            $lines[] = 'Tidak ada batch draft/gagal posting yang perlu dicek.';
-        } else {
-            foreach ($rows as $idx => $row) {
-                $lines[] = ($idx + 1) . '. ' . (string)$row['batch_no'] . ' · ' . (string)$row['component_name'] . ' · ' . (string)$row['location_type'] . ' · qty ' . $this->waNumber((float)$row['output_qty']) . ' · ' . trim((string)($row['notes'] ?: '-'));
-            }
-        }
-        return ['title' => 'Batch Gagal ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaPosQueueReport(string $date): array
-    {
-        if (!$this->db->table_exists('pos_stock_commit')) {
-            return ['title' => 'Queue POS ' . $this->waDateLabel($date), 'body' => 'Tabel queue POS belum tersedia.'];
-        }
-        $summary = $this->db->query("
-            SELECT commit_status, COUNT(*) AS total
-            FROM pos_stock_commit
-            WHERE DATE(COALESCE(created_at, updated_at)) = ?
-              AND commit_status IN ('QUEUED','PROCESSING','FAILED')
-            GROUP BY commit_status
-        ", [$date])->result_array();
-        $rows = $this->db->query("
-            SELECT c.commit_no, c.commit_status, c.notes, c.updated_at, o.order_no, o.customer_name
-            FROM pos_stock_commit c
-            LEFT JOIN pos_order o ON o.id = c.order_id
-            WHERE DATE(COALESCE(c.created_at, c.updated_at)) = ?
-              AND c.commit_status IN ('QUEUED','PROCESSING','FAILED')
-            ORDER BY FIELD(c.commit_status,'FAILED','PROCESSING','QUEUED'), c.updated_at DESC, c.id DESC
-            LIMIT 15
-        ", [$date])->result_array();
-        $lines = ['*Rekap commit stock POS*'];
-        if (!$summary) {
-            $lines[] = 'Tidak ada queue POS pending/gagal.';
-        } else {
-            foreach ($summary as $row) {
-                $lines[] = '- ' . (string)$row['commit_status'] . ': ' . number_format((int)$row['total'], 0, ',', '.');
-            }
-        }
-        $lines[] = '';
-        $lines[] = '*Detail*';
-        if (!$rows) {
-            $lines[] = '-';
-        } else {
-            foreach ($rows as $idx => $row) {
-                $lines[] = ($idx + 1) . '. ' . (string)($row['order_no'] ?: $row['commit_no']) . ' · ' . (string)$row['commit_status'] . ' · ' . trim((string)($row['customer_name'] ?: '-')) . ' · ' . trim((string)($row['notes'] ?: '-'));
-            }
-        }
-        return ['title' => 'Queue POS ' . $this->waDateLabel($date), 'body' => implode("\n", $lines)];
-    }
-
-    private function waFormatStockRows(array $rows): array
-    {
-        if (!$rows) {
-            return ['Tidak ada data.'];
-        }
-        $lines = [];
-        foreach ($rows as $idx => $row) {
-            $location = trim((string)($row['division_code'] ?? '') . ' ' . (string)($row['destination_type'] ?? ''));
-            $lines[] = ($idx + 1) . '. ' . (string)($row['name'] ?? '-') . ' · ' . trim($location) . ' · ' . $this->waNumber((float)($row['qty'] ?? 0)) . ' ' . trim((string)($row['uom'] ?? ''));
-        }
-        return $lines;
-    }
-
-    private function waFormatMismatchRows(array $rows): array
-    {
-        if (!$rows) {
-            return ['Tidak ada mismatch non-minus.'];
-        }
-        $lines = [];
-        foreach ($rows as $idx => $row) {
-            $qtyDiff = (float)($row['stock_qty'] ?? 0) - (float)($row['lot_qty'] ?? 0);
-            $valueDiff = (float)($row['stock_value'] ?? 0) - (float)($row['lot_value'] ?? 0);
-            $lines[] = ($idx + 1) . '. ' . (string)($row['name'] ?? '-') . ' · ' . (string)($row['division_code'] ?? '-') . '/' . (string)($row['destination_type'] ?? '-') . ' · stok ' . $this->waNumber((float)($row['stock_qty'] ?? 0)) . ' · lot ' . $this->waNumber((float)($row['lot_qty'] ?? 0)) . ' · selisih ' . $this->waNumber($qtyDiff) . ' · nilai ' . $this->waMoney($valueDiff);
-        }
-        return $lines;
-    }
-
-    private function waFormatPosOrderRows(array $rows): array
-    {
-        if (!$rows) {
-            return ['Tidak ada data.'];
-        }
-        $lines = [];
-        foreach ($rows as $idx => $row) {
-            $lines[] = ($idx + 1) . '. ' . (string)($row['order_no'] ?? '-') . ' · ' . trim((string)($row['customer_name'] ?: '-')) . ' · ' . (string)($row['service_type'] ?? '-') . ' · ' . (string)($row['status'] ?? '-') . ' · stok ' . (string)($row['stock_commit_status'] ?? '-') . ' · ' . $this->waMoney((float)($row['grand_total'] ?? 0));
-        }
-        return $lines;
-    }
 
     private function dispatchWaMutationCommand(string $raw, string $command, array $group, array $context): string
     {
@@ -4435,9 +3759,10 @@ class Whatsapp extends MY_Controller
             }
         }
 
-        $today = date('Y-m-d');
-        $nowTime = date('H:i:s');
-        $retryAfter = date('Y-m-d H:i:s', strtotime('-10 minutes'));
+        $jakartaNow = new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta'));
+        $today = $jakartaNow->format('Y-m-d');
+        $nowTime = $jakartaNow->format('H:i:s');
+        $retryAfter = $jakartaNow->modify('-10 minutes')->format('Y-m-d H:i:s');
         $leaseExpiredAt = $retryAfter;
         $rows = $this->db->from('wa_report_schedule')
             ->where('is_active', 1)
@@ -4477,7 +3802,7 @@ class Whatsapp extends MY_Controller
             }
 
             $row['run_claim_token'] = $claimToken;
-            $row['run_claimed_at'] = date('Y-m-d H:i:s');
+            $row['run_claimed_at'] = $jakartaNow->format('Y-m-d H:i:s');
             $result = $this->sendWaReportSchedule((int)$row['id'], false, $row, $claimToken);
             if (!empty($result['ok'])) {
                 $sent++;
@@ -4560,6 +3885,9 @@ class Whatsapp extends MY_Controller
         if (!$schedule) {
             return ['ok' => false, 'message' => 'Jadwal laporan tidak ditemukan.'];
         }
+        if (strtoupper((string)($schedule['report_type'] ?? '')) === 'ADJUSTMENT_TODAY') {
+            return ['ok' => false, 'message' => 'Laporan adjustment otomatis sekarang dikelola melalui Notification Center.'];
+        }
 
         $group = $this->db->from('wa_group_map')
             ->where('id', (int)($schedule['group_id'] ?? 0))
@@ -4587,7 +3915,8 @@ class Whatsapp extends MY_Controller
             return ['ok' => false, 'message' => 'Template laporan tidak aktif atau tidak ditemukan.'];
         }
 
-        $date = date('Y-m-d', strtotime(((int)($schedule['date_offset_days'] ?? 0)) . ' days'));
+        $date = (new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')))
+            ->modify(((int)($schedule['date_offset_days'] ?? 0)) . ' days')->format('Y-m-d');
         $report = $this->buildWaDynamicReport((string)($schedule['report_type'] ?? ''), $date);
         $message = $this->renderWaTemplate((string)($template['body'] ?? ''), [
             'nama_jadwal' => (string)($schedule['name'] ?? ''),
@@ -4614,7 +3943,7 @@ class Whatsapp extends MY_Controller
         $finalPayload = [
             'last_run_at' => date('Y-m-d H:i:s'),
             'last_sent_at' => $ok ? date('Y-m-d H:i:s') : ($schedule['last_sent_at'] ?? null),
-            'last_sent_date' => $ok ? date('Y-m-d') : ($schedule['last_sent_date'] ?? null),
+            'last_sent_date' => $ok ? (new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')))->format('Y-m-d') : ($schedule['last_sent_date'] ?? null),
             'last_status' => $ok ? 'SENT' : 'FAILED',
             'last_error' => $ok ? null : mb_substr((string)($result['message'] ?? 'Gagal kirim'), 0, 500, 'UTF-8'),
         ];
@@ -4668,610 +3997,24 @@ class Whatsapp extends MY_Controller
         return strtr($template, $replace);
     }
 
-    private function buildWaDynamicReport(string $type, string $date): array
-    {
-        switch (strtoupper($type)) {
-            case 'OMZET_TODAY':
-                return $this->buildWaOmzetReport($date);
-            case 'PURCHASE_TODAY':
-                return $this->buildWaPurchaseReport($date);
-            case 'ADJUSTMENT_TODAY':
-                return $this->buildWaAdjustmentReport($date);
-            case 'PO_SR_TODAY':
-                return $this->buildWaPoSrReport($date);
-            default:
-                return ['title' => 'Laporan WA', 'body' => 'Tipe laporan belum dikenali.'];
-        }
-    }
 
-    private function buildWaOmzetReport(string $date): array
-    {
-        if (!$this->db->table_exists('pos_order')) {
-            return ['title' => 'Omzet ' . $this->waDateLabel($date), 'body' => 'Data POS belum tersedia.'];
-        }
 
-        $dateStart = $date . ' 00:00:00';
-        $dateEnd = $date . ' 23:59:59';
-        $summary = $this->db
-            ->select('COUNT(*) AS order_count', false)
-            ->select("SUM(CASE WHEN status IN ('PAID','REFUND_PARTIAL') THEN 1 ELSE 0 END) AS paid_order_count", false)
-            ->select("SUM(CASE WHEN status IN ('PENDING','CONFIRMED','PAID_PARTIAL','IN_KITCHEN','READY','SERVED') THEN 1 ELSE 0 END) AS unpaid_order_count", false)
-            ->select("COALESCE(SUM(CASE WHEN status IN ('PAID','REFUND_PARTIAL') THEN grand_total ELSE 0 END),0) AS paid_total", false)
-            ->select("COALESCE(SUM(CASE WHEN status IN ('PENDING','CONFIRMED','PAID_PARTIAL','IN_KITCHEN','READY','SERVED') THEN grand_total ELSE 0 END),0) AS unpaid_total", false)
-            ->select("COALESCE(SUM(CASE WHEN status NOT IN ('DRAFT','VOID','REFUND_FULL') THEN grand_total ELSE 0 END),0) AS omzet_total", false)
-            ->from('pos_order')
-            ->where('ordered_at >=', $dateStart)
-            ->where('ordered_at <=', $dateEnd)
-            ->where_not_in('status', ['DRAFT', 'VOID', 'REFUND_FULL'])
-            ->get()
-            ->row_array() ?: [];
 
-        $refund = ['payment_count' => 0, 'total' => 0];
-        if ($this->db->table_exists('pos_payment')) {
-            $refund = $this->db->select('COUNT(*) AS payment_count, COALESCE(SUM(ABS(net_amount)),0) AS total', false)
-                ->from('pos_payment')
-                ->where('payment_status', 'PAID')
-                ->where('payment_type', 'REFUND')
-                ->where('paid_at >=', $dateStart)
-                ->where('paid_at <=', $dateEnd)
-                ->get()
-                ->row_array() ?: [];
-        }
-        $refundTotal = (float)($refund['total'] ?? 0);
-        $paidTotal = (float)($summary['paid_total'] ?? 0);
 
-        $lines = [];
-        $lines[] = '*Omzet ' . $this->waDateLabel($date) . '*';
-        $lines[] = 'Total Bersih: ' . $this->waMoney(max(0, $paidTotal - $refundTotal));
-        $lines[] = 'Total Omzet: ' . $this->waMoney((float)($summary['omzet_total'] ?? 0));
-        $lines[] = 'Order: ' . number_format((int)($summary['order_count'] ?? 0), 0, ',', '.');
-        $lines[] = 'PAID: ' . $this->waMoney($paidTotal) . ' / ' . number_format((int)($summary['paid_order_count'] ?? 0), 0, ',', '.') . ' order';
-        $lines[] = 'Belum PAID: ' . $this->waMoney((float)($summary['unpaid_total'] ?? 0)) . ' / ' . number_format((int)($summary['unpaid_order_count'] ?? 0), 0, ',', '.') . ' order';
-        $lines[] = 'Refund: ' . $this->waMoney($refundTotal) . ' / ' . number_format((int)($refund['payment_count'] ?? 0), 0, ',', '.') . ' transaksi';
 
-        if ($this->db->table_exists('pos_payment_line') && $this->db->table_exists('pos_payment_method')) {
-            $rows = $this->db->select('COALESCE(pm.method_name, "Tanpa metode") AS method_name, COUNT(*) AS line_count, COALESCE(SUM(pl.amount),0) AS total', false)
-                ->from('pos_payment_line pl')
-                ->join('pos_payment p', 'p.id = pl.payment_id', 'inner')
-                ->join('pos_order o', 'o.id = p.order_id', 'inner')
-                ->join('pos_payment_method pm', 'pm.id = pl.payment_method_id', 'left')
-                ->where('p.payment_status', 'PAID')
-                ->where('p.payment_type !=', 'REFUND')
-                ->where('pl.status', 'PAID')
-                ->where('o.ordered_at >=', $dateStart)
-                ->where('o.ordered_at <=', $dateEnd)
-                ->group_by('pm.method_name')
-                ->order_by('total', 'DESC')
-                ->limit(8)
-                ->get()
-                ->result_array();
-            if ($rows) {
-                $lines[] = '';
-                $lines[] = 'PAID per metode:';
-                foreach ($rows as $row) {
-                    $lines[] = '- ' . (string)$row['method_name'] . ': ' . $this->waMoney((float)$row['total']);
-                }
-            }
-        }
 
-        return ['title' => 'Omzet hari ini', 'body' => implode("\n", $lines)];
-    }
 
-    private function buildWaPurchaseReport(string $date): array
-    {
-        if (!$this->db->table_exists('pur_purchase_order') || !$this->db->table_exists('pur_purchase_order_line')) {
-            return ['title' => 'Belanja ' . $this->waDateLabel($date), 'body' => 'Data purchase order belum tersedia.'];
-        }
 
-        $summary = $this->db->select('COUNT(*) AS doc_count, COALESCE(SUM(grand_total),0) AS total', false)
-            ->from('pur_purchase_order')
-            ->where('request_date', $date)
-            ->where('status !=', 'VOID')
-            ->get()
-            ->row_array() ?: [];
 
-        $lines = [];
-        $lines[] = '*Rincian belanja ' . $this->waDateLabel($date) . '*';
-        $lines[] = 'PO tercatat: ' . $this->waMoney2((float)($summary['total'] ?? 0)) . ' | PO: ' . number_format((int)($summary['doc_count'] ?? 0), 0, ',', '.');
 
-        $rows = $this->db
-            ->select('po.po_no, po.status, po.grand_total, po.purchase_type_id')
-            ->select('COALESCE(pt.type_name, "Lainnya") AS type_name, COALESCE(pt.sort_order, 999999) AS type_sort', false)
-            ->select('COALESCE(a.account_name, a.account_code, "") AS payment_account_name', false)
-            ->select('l.line_no, l.qty_buy, l.content_per_buy, l.qty_content, l.line_subtotal')
-            ->select('COALESCE(l.snapshot_item_name, i.item_name, l.snapshot_material_name, m.material_name, l.snapshot_line_description, "Item") AS line_name', false)
-            ->select('COALESCE(l.snapshot_brand_name, l.brand_name, "") AS brand_name', false)
-            ->select('COALESCE(l.snapshot_buy_uom_code, bu.code, "") AS buy_uom_code', false)
-            ->select('COALESCE(l.snapshot_content_uom_code, cu.code, "") AS content_uom_code', false)
-            ->from('pur_purchase_order_line l')
-            ->join('pur_purchase_order po', 'po.id = l.purchase_order_id', 'inner')
-            ->join('mst_purchase_type pt', 'pt.id = po.purchase_type_id', 'left')
-            ->join('fin_company_account a', 'a.id = po.payment_account_id', 'left')
-            ->join('mst_item i', 'i.id = l.item_id', 'left')
-            ->join('mst_material m', 'm.id = l.material_id', 'left')
-            ->join('mst_uom bu', 'bu.id = l.buy_uom_id', 'left')
-            ->join('mst_uom cu', 'cu.id = l.content_uom_id', 'left')
-            ->where('po.request_date', $date)
-            ->where('po.status !=', 'VOID')
-            ->order_by('type_sort', 'ASC', false)
-            ->order_by('pt.type_name', 'ASC')
-            ->order_by('po.id', 'ASC')
-            ->order_by('l.line_no', 'ASC')
-            ->limit(200)
-            ->get()
-            ->result_array();
 
-        $grouped = [];
-        $typeTotals = [];
-        $paymentTotals = [];
-        $unpaidTotals = [];
-        $paidPoTotal = 0.0;
-        foreach ($rows as $row) {
-            $typeName = trim((string)($row['type_name'] ?? 'Lainnya')) ?: 'Lainnya';
-            $grouped[$typeName][] = $row;
-            $typeTotals[$typeName] = ($typeTotals[$typeName] ?? 0) + (float)($row['line_subtotal'] ?? 0);
 
-            $status = strtoupper((string)($row['status'] ?? ''));
-            if ($status === 'PAID') {
-                $paidPoTotal += (float)($row['line_subtotal'] ?? 0);
-                $method = trim((string)($row['payment_account_name'] ?? '')) ?: 'Tanpa rekening';
-                $paymentTotals[$method] = ($paymentTotals[$method] ?? 0) + (float)($row['line_subtotal'] ?? 0);
-            } else {
-                $unpaidTotals[$status ?: 'BELUM PAID'] = ($unpaidTotals[$status ?: 'BELUM PAID'] ?? 0) + (float)($row['line_subtotal'] ?? 0);
-            }
-        }
 
-        $cashOutRows = [];
-        $otherCashOutTotal = 0.0;
-        if ($this->db->table_exists('fin_account_mutation_log')) {
-            $cashOutQuery = $this->db
-                ->select('ml.mutation_no, ml.amount, ml.ref_module, ml.ref_table, ml.ref_no, ml.notes')
-                ->select('COALESCE(a.account_name, a.account_code, "Tanpa rekening") AS account_name', false)
-                ->from('fin_account_mutation_log ml')
-                ->join('fin_company_account a', 'a.id = ml.account_id', 'left')
-                ->where('ml.mutation_date', $date)
-                ->where('ml.mutation_type', 'OUT')
-                ->where('ml.ref_module IS NOT NULL', null, false)
-                ->where_not_in('ml.ref_module', ['PURCHASE', 'FINANCE', 'FINANCE_TRANSFER', 'POS'])
-                ->order_by('ml.ref_module', 'ASC')
-                ->order_by('ml.id', 'ASC');
-            $this->applyEffectiveAccountMutationFilter($cashOutQuery, 'ml');
-            $cashOutRows = $cashOutQuery
-                ->limit(100)
-                ->get()
-                ->result_array();
-            foreach ($cashOutRows as $row) {
-                $amount = (float)($row['amount'] ?? 0);
-                $otherCashOutTotal += $amount;
-                $method = trim((string)($row['account_name'] ?? 'Tanpa rekening')) ?: 'Tanpa rekening';
-                $paymentTotals[$method] = ($paymentTotals[$method] ?? 0) + $amount;
-            }
-        }
 
-        $lines[] = 'Uang keluar tercatat: ' . $this->waMoney2($paidPoTotal + $otherCashOutTotal);
 
-        if (!$grouped && !$cashOutRows) {
-            $lines[] = 'Tidak ada rincian belanja pada tanggal ini.';
-            return ['title' => 'Rincian belanja hari ini', 'body' => implode("\n", $lines)];
-        }
 
-        foreach ($grouped as $typeName => $items) {
-            $lines[] = '';
-            $lines[] = '*' . $typeName . ':*';
-            $no = 1;
-            foreach ($items as $item) {
-                $name = trim((string)($item['line_name'] ?? 'Item'));
-                $brand = trim((string)($item['brand_name'] ?? ''));
-                $nameText = $brand !== '' ? ($name . ' - ' . $brand) : $name;
-                $qty = $this->waNumber((float)($item['qty_buy'] ?? 0));
-                $buyUom = trim((string)($item['buy_uom_code'] ?? ''));
-                $contentPerBuy = number_format((float)($item['content_per_buy'] ?? 0), 2, ',', '.');
-                $contentUom = trim((string)($item['content_uom_code'] ?? ''));
-                $paymentText = strtoupper((string)($item['status'] ?? '')) === 'PAID'
-                    ? (trim((string)($item['payment_account_name'] ?? '')) ?: 'Tanpa rekening')
-                    : strtoupper((string)($item['status'] ?? 'BELUM PAID'));
-                $lines[] = $no . '. ' . $nameText
-                    . ', ' . $qty . ($buyUom !== '' ? ' ' . $buyUom : '')
-                    . ', isi per ' . ($buyUom !== '' ? $buyUom : 'unit') . ': ' . $contentPerBuy . ($contentUom !== '' ? ' ' . $contentUom : '')
-                    . ', Payment: ' . $this->waMoney2((float)($item['line_subtotal'] ?? 0)) . ' ' . $paymentText;
-                $no++;
-            }
-        }
 
-        if ($cashOutRows) {
-            $lines[] = '';
-            $lines[] = '*Pengeluaran Lain:*';
-            $no = 1;
-            foreach ($cashOutRows as $row) {
-                $label = $this->waCashOutLabel((string)($row['ref_module'] ?? ''), (string)($row['ref_table'] ?? ''), (string)($row['ref_no'] ?? ''), (string)($row['notes'] ?? ''));
-                $account = trim((string)($row['account_name'] ?? 'Tanpa rekening')) ?: 'Tanpa rekening';
-                $lines[] = $no . '. ' . $label . ', Payment: ' . $this->waMoney2((float)($row['amount'] ?? 0)) . ' ' . $account;
-                $no++;
-            }
-        }
 
-        $lines[] = '';
-        $lines[] = '*Rekapitulasi Belanja:*';
-        $idx = 1;
-        foreach ($typeTotals as $typeName => $total) {
-            $lines[] = $idx . '. ' . $typeName . ': ' . $this->waMoney2((float)$total);
-            $idx++;
-        }
-        if ($otherCashOutTotal > 0) {
-            $lines[] = $idx . '. Pengeluaran Lain: ' . $this->waMoney2($otherCashOutTotal);
-            $idx++;
-        }
-
-        $lines[] = '';
-        $lines[] = '*Rekapitulasi Metode Pembayaran:*';
-        $idx = 1;
-        if ($paymentTotals) {
-            foreach ($paymentTotals as $method => $total) {
-                $lines[] = $idx . '. ' . $method . ': ' . $this->waMoney2((float)$total);
-                $idx++;
-            }
-        }
-        if ($unpaidTotals) {
-            $parts = [];
-            foreach ($unpaidTotals as $status => $total) {
-                $parts[] = $this->waMoney2((float)$total) . ' (status ' . $status . ')';
-            }
-            $lines[] = $idx . '. Belum terbayar: ' . implode(', ', $parts);
-        }
-
-        return ['title' => 'Rincian belanja hari ini', 'body' => implode("\n", $lines)];
-    }
-
-    private function waCashOutLabel(string $module, string $table, string $refNo, string $notes): string
-    {
-        $module = strtoupper(trim($module));
-        $table = strtolower(trim($table));
-        $label = trim($refNo) !== '' ? trim($refNo) : trim($notes);
-        if ($module === 'PAYROLL' && strpos($table, 'meal') !== false) {
-            return 'Uang makan' . ($label !== '' ? ' - ' . $label : '');
-        }
-        if ($module === 'PAYROLL' && strpos($table, 'cash_advance') !== false) {
-            return 'Kasbon' . ($label !== '' ? ' - ' . $label : '');
-        }
-        if ($module === 'PAYROLL' && strpos($table, 'salary') !== false) {
-            return 'Gaji' . ($label !== '' ? ' - ' . $label : '');
-        }
-        if ($module !== '') {
-            return ucwords(strtolower(str_replace('_', ' ', $module))) . ($label !== '' ? ' - ' . $label : '');
-        }
-        return $label !== '' ? $label : 'Pengeluaran lain';
-    }
-
-    private function buildWaAdjustmentReport(string $date): array
-    {
-        $lines = ['*Rincian adjustment ' . $this->waDateLabel($date) . '*'];
-        $hasAny = false;
-
-        if ($this->db->table_exists('inv_stock_adjustment') && $this->db->table_exists('inv_stock_adjustment_line')) {
-            $row = $this->db->select('COUNT(DISTINCT h.id) AS doc_count, COUNT(l.id) AS line_count, COALESCE(SUM((COALESCE(l.qty_waste_content,0)+COALESCE(l.qty_spoil_content,0)+COALESCE(l.qty_process_loss_content,0)+COALESCE(l.qty_variance_content,0))*COALESCE(l.unit_cost,0)),0) AS value_out, COALESCE(SUM(COALESCE(l.qty_adjustment_plus_content,0)*COALESCE(l.unit_cost,0)),0) AS value_plus', false)
-                ->from('inv_stock_adjustment h')
-                ->join('inv_stock_adjustment_line l', 'l.adjustment_id = h.id', 'inner')
-                ->where('h.status', 'POSTED')
-                ->where('h.adjustment_date', $date)
-                ->get()
-                ->row_array() ?: [];
-            $lines[] = 'Bahan baku: ' . (int)($row['doc_count'] ?? 0) . ' nota / ' . (int)($row['line_count'] ?? 0) . ' line · keluar ' . $this->waMoney((float)($row['value_out'] ?? 0)) . ' · plus ' . $this->waMoney((float)($row['value_plus'] ?? 0));
-            $detailRows = $this->db
-                ->select('h.stock_scope, h.destination_type')
-                ->select('COALESCE(d.code, h.destination_type, "-") AS location_name', false)
-                ->select('COALESCE(l.profile_name, l.profile_description, i.item_name, m.material_name, "Bahan") AS line_name', false)
-                ->select('COALESCE(l.profile_brand, "") AS brand_name', false)
-                ->select('l.profile_content_uom_code AS uom_code, l.unit_cost')
-                ->select('(COALESCE(l.qty_adjustment_plus_content,0) - COALESCE(l.qty_waste_content,0) - COALESCE(l.qty_spoil_content,0) - COALESCE(l.qty_process_loss_content,0) - COALESCE(l.qty_variance_content,0)) AS net_qty', false)
-                ->select('(COALESCE(l.qty_adjustment_plus_content,0)*COALESCE(l.unit_cost,0) - (COALESCE(l.qty_waste_content,0)+COALESCE(l.qty_spoil_content,0)+COALESCE(l.qty_process_loss_content,0)+COALESCE(l.qty_variance_content,0))*COALESCE(l.unit_cost,0)) AS net_value', false)
-                ->select("CASE
-                    WHEN COALESCE(l.qty_adjustment_plus_content,0) <> 0 THEN 'Adjustment Plus'
-                    WHEN COALESCE(l.qty_waste_content,0) <> 0 THEN 'Waste'
-                    WHEN COALESCE(l.qty_spoil_content,0) <> 0 THEN 'Spoil'
-                    WHEN COALESCE(l.qty_process_loss_content,0) <> 0 THEN 'Process Loss'
-                    WHEN COALESCE(l.qty_variance_content,0) <> 0 THEN 'Variance'
-                    ELSE 'Adjustment'
-                END AS reason_type", false)
-                ->select('COALESCE(l.adjustment_plus_reason_code,l.waste_reason_code,l.spoil_reason_code,l.process_loss_reason_code,l.variance_reason_code,"-") AS reason_code', false)
-                ->select('l.note AS line_note')
-                ->from('inv_stock_adjustment h')
-                ->join('inv_stock_adjustment_line l', 'l.adjustment_id = h.id', 'inner')
-                ->join('mst_operational_division d', 'd.id = h.division_id', 'left')
-                ->join('mst_item i', 'i.id = l.item_id', 'left')
-                ->join('mst_material m', 'm.id = l.material_id', 'left')
-                ->where('h.status', 'POSTED')
-                ->where('h.adjustment_date', $date)
-                ->order_by('h.id', 'ASC')
-                ->order_by('l.line_no', 'ASC')
-                ->limit(30)
-                ->get()
-                ->result_array();
-            if ($detailRows) {
-                $lines[] = 'Detail bahan baku:';
-                $no = 1;
-                foreach ($detailRows as $detail) {
-                    $brand = trim((string)($detail['brand_name'] ?? ''));
-                    $name = trim((string)($detail['line_name'] ?? 'Bahan'));
-                    $label = $brand !== '' ? ($name . ' - ' . $brand) : $name;
-                    $uom = trim((string)($detail['uom_code'] ?? ''));
-                    $lines[] = $no . '. ' . $label
-                        . ' · ' . (string)($detail['location_name'] ?? '-')
-                        . ' · ' . $this->waNumber((float)($detail['net_qty'] ?? 0)) . ($uom !== '' ? ' ' . $uom : '')
-                        . ' · ' . $this->waReasonText((string)($detail['reason_type'] ?? ''), (string)($detail['reason_code'] ?? ''))
-                        . ($this->waNoteText((string)($detail['line_note'] ?? '')) !== '' ? ' · ' . $this->waNoteText((string)($detail['line_note'] ?? '')) : '')
-                        . ' · ' . $this->waMoney((float)($detail['net_value'] ?? 0));
-                    $no++;
-                }
-            }
-            $hasAny = true;
-        }
-
-        if ($this->db->table_exists('inv_component_adjustment') && $this->db->table_exists('inv_component_adjustment_line')) {
-            $row = $this->db->select('COUNT(DISTINCT h.id) AS doc_count, COUNT(l.id) AS line_count, COALESCE(SUM((COALESCE(l.qty_waste,0)+COALESCE(l.qty_spoil,0)+COALESCE(l.qty_adjust_neg,0))*COALESCE(l.unit_cost,0)),0) AS value_out, COALESCE(SUM(COALESCE(l.qty_adjust_pos,0)*COALESCE(l.unit_cost,0)),0) AS value_plus', false)
-                ->from('inv_component_adjustment h')
-                ->join('inv_component_adjustment_line l', 'l.adjustment_id = h.id', 'inner')
-                ->where('h.status', 'POSTED')
-                ->where('h.adjustment_date', $date)
-                ->get()
-                ->row_array() ?: [];
-            $lines[] = 'Component: ' . (int)($row['doc_count'] ?? 0) . ' nota / ' . (int)($row['line_count'] ?? 0) . ' line · keluar ' . $this->waMoney((float)($row['value_out'] ?? 0)) . ' · plus ' . $this->waMoney((float)($row['value_plus'] ?? 0));
-            $detailRows = $this->db
-                ->select('h.location_type')
-                ->select('COALESCE(d.code, h.location_type, "-") AS location_name', false)
-                ->select('COALESCE(c.component_name, "Component") AS component_name', false)
-                ->select('u.code AS uom_code, l.unit_cost')
-                ->select('(COALESCE(l.qty_adjust_pos,0) - COALESCE(l.qty_waste,0) - COALESCE(l.qty_spoil,0) - COALESCE(l.qty_adjust_neg,0)) AS net_qty', false)
-                ->select('(COALESCE(l.qty_adjust_pos,0)*COALESCE(l.unit_cost,0) - (COALESCE(l.qty_waste,0)+COALESCE(l.qty_spoil,0)+COALESCE(l.qty_adjust_neg,0))*COALESCE(l.unit_cost,0)) AS net_value', false)
-                ->select("CASE
-                    WHEN COALESCE(l.qty_adjust_pos,0) <> 0 THEN 'Adjustment Plus'
-                    WHEN COALESCE(l.qty_waste,0) <> 0 THEN 'Waste'
-                    WHEN COALESCE(l.qty_spoil,0) <> 0 THEN 'Spoil'
-                    WHEN COALESCE(l.qty_adjust_neg,0) <> 0 THEN 'Adjustment Minus'
-                    ELSE 'Adjustment'
-                END AS reason_type", false)
-                ->select('COALESCE(l.adjustment_plus_reason_code,l.waste_reason_code,l.spoil_reason_code,l.adjustment_minus_reason_code,"-") AS reason_code', false)
-                ->select('l.note AS line_note')
-                ->from('inv_component_adjustment h')
-                ->join('inv_component_adjustment_line l', 'l.adjustment_id = h.id', 'inner')
-                ->join('mst_component c', 'c.id = l.component_id', 'left')
-                ->join('mst_uom u', 'u.id = l.uom_id', 'left')
-                ->join('mst_operational_division d', 'd.id = h.division_id', 'left')
-                ->where('h.status', 'POSTED')
-                ->where('h.adjustment_date', $date)
-                ->order_by('h.id', 'ASC')
-                ->order_by('l.line_no', 'ASC')
-                ->limit(30)
-                ->get()
-                ->result_array();
-            if ($detailRows) {
-                $lines[] = 'Detail component:';
-                $no = 1;
-                foreach ($detailRows as $detail) {
-                    $uom = trim((string)($detail['uom_code'] ?? ''));
-                    $lines[] = $no . '. ' . trim((string)($detail['component_name'] ?? 'Component'))
-                        . ' · ' . (string)($detail['location_name'] ?? '-')
-                        . ' · ' . $this->waNumber((float)($detail['net_qty'] ?? 0)) . ($uom !== '' ? ' ' . $uom : '')
-                        . ' · ' . $this->waReasonText((string)($detail['reason_type'] ?? ''), (string)($detail['reason_code'] ?? ''))
-                        . ($this->waNoteText((string)($detail['line_note'] ?? '')) !== '' ? ' · ' . $this->waNoteText((string)($detail['line_note'] ?? '')) : '')
-                        . ' · ' . $this->waMoney((float)($detail['net_value'] ?? 0));
-                    $no++;
-                }
-            }
-            $hasAny = true;
-        }
-
-        if (!$hasAny) {
-            $lines[] = 'Data adjustment belum tersedia.';
-        }
-        return ['title' => 'Rincian adjustment hari ini', 'body' => implode("\n", $lines)];
-    }
-
-    private function buildWaPoSrReport(string $date): array
-    {
-        $lines = ['*Pengajuan PO/SR ' . $this->waDateLabel($date) . '*'];
-
-        if (!$this->db->table_exists('pur_division_request') || !$this->db->table_exists('pur_division_request_line')) {
-            $lines[] = 'Data pengajuan divisi belum tersedia.';
-            return ['title' => 'Pengajuan PO/SR divisi hari ini', 'body' => implode("\n", $lines)];
-        }
-
-        $rows = $this->db
-            ->select('r.status, r.destination_type')
-            ->select('COALESCE(d.name, r.destination_type, "-") AS division_name', false)
-            ->select('l.line_no, l.profile_name, l.profile_brand, l.profile_description')
-            ->select('l.profile_content_per_buy, l.profile_buy_uom_code, l.profile_content_uom_code')
-            ->select('l.qty_content_requested, l.qty_content_to_po, l.qty_content_to_sr, l.notes AS line_notes')
-            ->from('pur_division_request_line l')
-            ->join('pur_division_request r', 'r.id = l.request_id', 'inner')
-            ->join('mst_operational_division d', 'd.id = r.division_id', 'left')
-            ->where('r.request_date', $date)
-            ->where('r.status !=', 'VOID')
-            ->order_by("FIELD(r.destination_type, 'BAR', 'KITCHEN', 'ROASTERY', 'BAR_EVENT', 'KITCHEN_EVENT', 'ROASTERY_EVENT', 'OFFICE', 'OTHER')", '', false)
-            ->order_by('r.id', 'ASC')
-            ->order_by('l.line_no', 'ASC')
-            ->limit(300)
-            ->get()
-            ->result_array();
-
-        $poGroups = [];
-        $srGroups = [];
-        foreach ($rows as $row) {
-            $destination = strtoupper(trim((string)($row['destination_type'] ?? 'OTHER')));
-            $label = $this->waDivisionDestinationShortLabel($destination, (string)($row['division_name'] ?? ''));
-            $poQtyContent = round((float)($row['qty_content_to_po'] ?? 0), 4);
-            $srQtyContent = round((float)($row['qty_content_to_sr'] ?? 0), 4);
-            if ($poQtyContent > 0) {
-                $poGroups[$destination]['label'] = $label;
-                $poGroups[$destination]['rows'][] = $this->waFormatDivisionRequestLine($row, $poQtyContent);
-            }
-            if ($srQtyContent > 0) {
-                $srGroups[$destination]['label'] = $label;
-                $srGroups[$destination]['rows'][] = $this->waFormatDivisionRequestLine($row, $srQtyContent);
-            }
-        }
-
-        if (empty($poGroups) && empty($srGroups)) {
-            $lines[] = 'Tidak ada pengajuan PO/SR divisi.';
-            return ['title' => 'Pengajuan PO/SR divisi hari ini', 'body' => implode("\n", $lines)];
-        }
-
-        foreach ($poGroups as $group) {
-            $lines[] = '';
-            $lines[] = '*Belanja Stok ' . $group['label'] . '*';
-            $no = 1;
-            foreach ((array)$group['rows'] as $line) {
-                $lines[] = $no . '. ' . $line;
-                $no++;
-            }
-        }
-
-        foreach ($srGroups as $group) {
-            $lines[] = '';
-            $lines[] = '*SR ' . $group['label'] . '*';
-            $no = 1;
-            foreach ((array)$group['rows'] as $line) {
-                $lines[] = $no . '. ' . $line;
-                $no++;
-            }
-        }
-
-        return ['title' => 'Pengajuan PO/SR divisi hari ini', 'body' => implode("\n", $lines)];
-    }
-
-    private function waDivisionDestinationShortLabel(string $destinationType, string $divisionName = ''): string
-    {
-        switch (strtoupper(trim($destinationType))) {
-            case 'BAR':
-                return 'Bar';
-            case 'KITCHEN':
-                return 'Kitchen';
-            case 'ROASTERY':
-                return 'Roastery';
-            case 'BAR_EVENT':
-                return 'Bar Event';
-            case 'KITCHEN_EVENT':
-                return 'Kitchen Event';
-            case 'ROASTERY_EVENT':
-                return 'Roastery Event';
-            case 'OFFICE':
-                return 'Office';
-            default:
-                $divisionName = trim($divisionName);
-                return $divisionName !== '' ? ucwords(strtolower($divisionName)) : 'Lainnya';
-        }
-    }
-
-    private function waFormatDivisionRequestLine(array $row, float $qtyContent): string
-    {
-        $brand = trim((string)($row['profile_brand'] ?? ''));
-        $name = trim((string)($row['profile_name'] ?? ''));
-        if ($name === '') {
-            $name = trim((string)($row['profile_description'] ?? 'Item'));
-        }
-        $label = $brand !== '' ? ($name . ' - ' . $brand) : $name;
-
-        $contentPerBuy = (float)($row['profile_content_per_buy'] ?? 1);
-        if ($contentPerBuy <= 0) {
-            $contentPerBuy = 1;
-        }
-        $qtyBuy = round($qtyContent / $contentPerBuy, 4);
-        $buyUom = trim((string)($row['profile_buy_uom_code'] ?? ''));
-        $contentUom = trim((string)($row['profile_content_uom_code'] ?? ''));
-        $parts = [
-            $label,
-            $this->waNumber($qtyBuy) . ($buyUom !== '' ? ' ' . $buyUom : ''),
-        ];
-        if ($contentPerBuy > 0 && $contentUom !== '') {
-            $parts[] = 'isi per ' . ($buyUom !== '' ? $buyUom : 'unit') . ': ' . $this->waNumber($contentPerBuy) . ' ' . $contentUom;
-        }
-        $notes = trim((string)($row['line_notes'] ?? ''));
-        if ($notes !== '') {
-            $parts[] = 'catatan: ' . $notes;
-        }
-        return implode(' · ', $parts);
-    }
-
-    private function waDateLabel(string $date): string
-    {
-        $ts = strtotime($date);
-        return $ts ? date('d/m/Y', $ts) : $date;
-    }
-
-    private function waResolveMonthYearFromCommand(string $command, string $date): array
-    {
-        $baseTs = strtotime($date) ?: time();
-        $year = (int)date('Y', $baseTs);
-        $month = (int)date('n', $baseTs);
-        $command = strtolower(trim($command));
-
-        if (preg_match('/\bbulan\s+lalu\b/', $command)) {
-            $prevTs = strtotime('first day of previous month', strtotime(date('Y-m-01', $baseTs)));
-            return [(int)date('Y', $prevTs), (int)date('n', $prevTs)];
-        }
-
-        if (preg_match('/\b(20\d{2})[-\/](\d{1,2})\b/', $command, $m)) {
-            return [(int)$m[1], max(1, min(12, (int)$m[2]))];
-        }
-
-        if (preg_match('/\b(\d{1,2})[-\/](20\d{2})\b/', $command, $m)) {
-            return [(int)$m[2], max(1, min(12, (int)$m[1]))];
-        }
-
-        $monthMap = [
-            'januari' => 1, 'jan' => 1, 'january' => 1,
-            'februari' => 2, 'feb' => 2, 'february' => 2,
-            'maret' => 3, 'mar' => 3, 'march' => 3,
-            'april' => 4, 'apr' => 4,
-            'mei' => 5, 'may' => 5,
-            'juni' => 6, 'jun' => 6, 'june' => 6,
-            'juli' => 7, 'jul' => 7, 'july' => 7,
-            'agustus' => 8, 'agu' => 8, 'aug' => 8, 'august' => 8,
-            'september' => 9, 'sep' => 9,
-            'oktober' => 10, 'okt' => 10, 'oct' => 10, 'october' => 10,
-            'november' => 11, 'nov' => 11,
-            'desember' => 12, 'des' => 12, 'dec' => 12, 'december' => 12,
-        ];
-        foreach ($monthMap as $name => $monthNo) {
-            if (preg_match('/\b' . preg_quote($name, '/') . '\b(?:\s+(20\d{2}))?/', $command, $m)) {
-                return [!empty($m[1]) ? (int)$m[1] : $year, $monthNo];
-            }
-        }
-
-        return [$year, $month];
-    }
-
-    private function waMoney(float $amount): string
-    {
-        return 'Rp ' . number_format($amount, 0, ',', '.');
-    }
-
-    private function waMoney2(float $amount): string
-    {
-        return 'Rp ' . number_format($amount, 2, ',', '.');
-    }
-
-    private function waNumber(float $amount): string
-    {
-        $formatted = number_format($amount, 4, ',', '.');
-        $formatted = rtrim(rtrim($formatted, '0'), ',');
-        return $formatted === '' ? '0' : $formatted;
-    }
-
-    private function waReasonText(string $type, string $code): string
-    {
-        $type = trim($type) !== '' ? trim($type) : 'Adjustment';
-        $code = trim($code);
-        $label = $code !== '' && $code !== '-'
-            ? ucwords(strtolower(str_replace('_', ' ', $code)))
-            : '-';
-        return $type . ': ' . $label;
-    }
-
-    private function waNoteText(string $note): string
-    {
-        $note = trim($note);
-        return $note !== '' ? ('Catatan: ' . $note) : '';
-    }
 
     private function wa_engine_control_csrf(): string
     {

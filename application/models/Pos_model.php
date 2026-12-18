@@ -4689,6 +4689,121 @@ class Pos_model extends CI_Model
             ->row_array() ?: null;
     }
 
+    /** Redistribute an existing receipt, never increase the amount paid. */
+    public function split_paid_payment_line(int $lineId, array $rows, array $expected, int $actorEmployeeId, int $actorUserId = 0): array
+    {
+        $cents = static function ($value): int {
+            if (!is_scalar($value) || !preg_match('/^\d{1,12}(?:\.\d{1,2})?$/D', (string)$value)) {
+                throw new InvalidArgumentException('Nominal harus berupa angka positif dengan maksimal 2 desimal.');
+            }
+            return (int)round((float)$value * 100);
+        };
+        try {
+            if ($lineId <= 0 || !array_is_list($rows) || count($rows) < 1 || count($rows) > 10) throw new InvalidArgumentException('Isi 1 sampai 10 metode pembayaran.');
+            $expectedCents = $cents($expected['amount'] ?? '');
+            if (!is_scalar($expected['payment_method_id'] ?? null) || !ctype_digit((string)$expected['payment_method_id']) || (int)$expected['payment_method_id'] <= 0) throw new InvalidArgumentException('Metode pembayaran asal tidak valid.');
+            $total = 0;
+            foreach ($rows as &$row) {
+                if (!is_array($row) || !is_scalar($row['payment_method_id'] ?? null) || !ctype_digit((string)$row['payment_method_id']) || (int)$row['payment_method_id'] <= 0) throw new InvalidArgumentException('Pilih metode pembayaran untuk setiap baris.');
+                $amount = $cents($row['amount'] ?? '');
+                if ($amount <= 0) throw new InvalidArgumentException('Nominal setiap metode harus lebih dari nol.');
+                $row['amount'] = $amount / 100;
+                $total += $amount;
+                if (!is_scalar($row['reference_no'] ?? '')) throw new InvalidArgumentException('Referensi pembayaran tidak valid.');
+                $row['reference_no'] = trim((string)($row['reference_no'] ?? ''));
+                if (mb_strlen($row['reference_no']) > 100) throw new InvalidArgumentException('Referensi maksimal 100 karakter.');
+            }
+            unset($row);
+            if ($total !== $expectedCents) throw new InvalidArgumentException('Total pembagian harus sama dengan nominal pembayaran semula.');
+        } catch (InvalidArgumentException $error) {
+            return ['ok'=>false, 'message'=>$error->getMessage(), 'status_code'=>422];
+        }
+        if (!$this->db->field_exists('reversal_of_mutation_id', 'fin_account_mutation_log')) return ['ok'=>false,'message'=>'Skema koreksi mutasi rekening belum siap.','status_code'=>422];
+        $hint = $this->db->select('payment_id')->from('pos_payment_line')->where('id',$lineId)->get()->row_array();
+        if (!$hint) return ['ok'=>false,'message'=>'Pembayaran tidak ditemukan.','status_code'=>404];
+        if (!$this->db->trans_begin()) return ['ok'=>false,'message'=>'Transaksi database belum dapat dimulai. Coba kembali.','status_code'=>503];
+        try {
+            // Lock the document before its lines so concurrent splits cannot reuse a line number.
+            $payment = $this->db->query('SELECT * FROM pos_payment WHERE id=? FOR UPDATE',[(int)$hint['payment_id']])->row_array();
+            $original = $this->db->query('SELECT * FROM pos_payment_line WHERE id=? FOR UPDATE',[$lineId])->row_array();
+            if (!$payment || !$original || $payment['payment_status'] !== 'PAID' || $original['status'] !== 'PAID' || $payment['payment_type'] !== 'FINAL') throw new RuntimeException('Hanya pembayaran final berstatus PAID yang dapat dibagi.');
+            if ((int)round((float)$original['amount']*100) !== $expectedCents || (int)$original['payment_method_id'] !== (int)($expected['payment_method_id'] ?? 0)) throw new RuntimeException('Pembayaran sudah berubah. Tutup dan buka kembali detail transaksi sebelum mengedit.');
+            if (!empty($original['gateway_txn_id'])) throw new RuntimeException('Pembayaran gateway otomatis tidak dapat dibagi melalui koreksi manual.');
+            foreach ($rows as &$row) {
+                $method = $this->find_payment_method((int)$row['payment_method_id']);
+                if (!$method || (int)$method['is_active'] !== 1 || (int)($method['company_account_id'] ?? 0) <= 0) throw new RuntimeException('Metode pembayaran harus aktif dan terhubung ke rekening perusahaan.');
+                if (in_array($method['method_type'], ['COMPLIMENT','DEPOSIT'], true)) throw new RuntimeException('Saldo deposit atau compliment tidak dapat ditambahkan melalui koreksi metode pembayaran.');
+                if (!empty($method['requires_reference_no']) && $row['reference_no'] === '') throw new RuntimeException('Referensi wajib diisi untuk metode ' . $method['method_name'] . '.');
+                $row['company_account_id'] = (int)$method['company_account_id'];
+            }
+            unset($row);
+            $origins = $this->db->query("SELECT m.* FROM fin_account_mutation_log m WHERE m.ref_module='POS' AND m.ref_table='pos_payment_line' AND m.ref_id=? AND m.reversal_of_mutation_id IS NULL AND NOT EXISTS (SELECT 1 FROM fin_account_mutation_log r WHERE r.reversal_of_mutation_id=m.id) ORDER BY m.id FOR UPDATE",[$lineId])->result_array();
+            $ledgerTotal = 0;
+            $accountIds = array_column($rows,'company_account_id');
+            foreach ($origins as $origin) {
+                $ledgerTotal += (int)round((float)$origin['amount']*100) * ($origin['mutation_type'] === 'IN' ? 1 : -1);
+                $accountIds[] = (int)$origin['account_id'];
+            }
+            if (!$origins || $ledgerTotal !== $expectedCents) throw new RuntimeException('Mutasi rekening asal belum sesuai nominal pembayaran. Rekonsiliasi diperlukan sebelum membagi pembayaran.');
+            $accountIds = array_values(array_unique($accountIds)); sort($accountIds, SORT_NUMERIC);
+            foreach ($accountIds as $accountId) {
+                $account = $this->db->query('SELECT id,is_active FROM fin_company_account WHERE id=? FOR UPDATE',[$accountId])->row_array();
+                if (!$account) throw new RuntimeException('Rekening perusahaan tidak ditemukan.');
+                if (in_array($accountId,array_column($rows,'company_account_id'),true) && (int)$account['is_active'] !== 1) throw new RuntimeException('Rekening tujuan tidak aktif.');
+            }
+            if (count($rows) === 1 && (int)$rows[0]['payment_method_id'] === (int)$original['payment_method_id'] && $rows[0]['reference_no'] === (string)($original['reference_no'] ?? '')) {
+                $detail = $this->find_payment_line_detail($lineId);
+                if (!$detail || !$this->db->trans_status() || !$this->db->trans_commit()) throw new RuntimeException('Gagal membaca rincian pembayaran.');
+                return ['ok'=>true,'message'=>'Pembayaran sudah sesuai.','line'=>$detail];
+            }
+            $notes = 'Koreksi pembagian metode pembayaran POS ' . $payment['payment_no'] . ' line ' . $original['line_no'];
+            // Linked reversals keep effective income unchanged and preserve the original period.
+            foreach ($origins as $origin) {
+                $result = $this->post_company_account_mutation([
+                    'account_id'=>(int)$origin['account_id'], 'mutation_type'=>$origin['mutation_type']==='IN'?'OUT':'IN',
+                    'amount'=>$origin['amount'], 'mutation_date'=>$origin['mutation_date'],
+                    'ref_module'=>'POS','ref_table'=>'pos_payment_line','ref_id'=>$lineId,'ref_no'=>$payment['payment_no'],
+                    'notes'=>$notes,'created_by'=>$actorUserId ?: $actorEmployeeId,'reversal_of_mutation_id'=>(int)$origin['id'],
+                ]);
+                if (empty($result['ok'])) throw new RuntimeException($result['message'] ?? 'Gagal membalik mutasi pembayaran asal.');
+            }
+            $nextNo = (int)$this->db->select_max('line_no')->from('pos_payment_line')->where('payment_id',(int)$payment['id'])->get()->row('line_no');
+            $newIds = [];
+            foreach ($rows as $index=>$row) {
+                $payload = ['payment_method_id'=>(int)$row['payment_method_id'],'amount'=>$row['amount'],'reference_no'=>$row['reference_no'] ?: null,'updated_at'=>date('Y-m-d H:i:s'),'company_account_id'=>$row['company_account_id']];
+                if ($index === 0) {
+                    $newId = $lineId;
+                    $this->db->where('id',$lineId)->update('pos_payment_line',$this->filter_table_payload('pos_payment_line',$payload));
+                } else {
+                    $payload += ['payment_id'=>(int)$payment['id'],'line_no'=>++$nextNo,'gateway_txn_id'=>null,'received_at'=>$original['received_at'],'status'=>'PAID','created_at'=>date('Y-m-d H:i:s')];
+                    $this->db->insert('pos_payment_line',$this->filter_table_payload('pos_payment_line',$payload));
+                    $newId = (int)$this->db->insert_id();
+                    if ($newId <= 0) throw new RuntimeException('Gagal membuat rincian pembayaran.');
+                }
+                $newIds[] = $newId;
+                $result = $this->post_company_account_mutation([
+                    'account_id'=>$row['company_account_id'],'mutation_type'=>'IN','amount'=>$row['amount'],
+                    'mutation_date'=>$payment['paid_at'] ?: $original['received_at'] ?: $payment['created_at'],
+                    'ref_module'=>'POS','ref_table'=>'pos_payment_line','ref_id'=>$newId,'ref_no'=>$payment['payment_no'],
+                    'notes'=>$notes,'created_by'=>$actorUserId ?: $actorEmployeeId,
+                ]);
+                if (empty($result['ok'])) throw new RuntimeException($result['message'] ?? 'Gagal mencatat rekening tujuan.');
+            }
+            if ($this->db->table_exists('aud_transaction_log')) $this->db->insert('aud_transaction_log',[
+                'module_code'=>'POS','action_code'=>'PAYMENT_METHOD_SPLIT','entity_table'=>'pos_payment_line','entity_id'=>$lineId,
+                'transaction_no'=>$payment['payment_no'],'actor_user_id'=>$actorUserId ?: null,
+                'before_payload'=>json_encode($original,JSON_THROW_ON_ERROR),'after_payload'=>json_encode(['line_ids'=>$newIds,'lines'=>$rows],JSON_THROW_ON_ERROR),'notes'=>$notes,
+            ]);
+            $details = array_map(fn($id)=>$this->find_payment_line_detail($id),$newIds);
+            if (in_array(null,$details,true) || !$this->db->trans_status()) throw new RuntimeException('Gagal menyimpan pembagian pembayaran. Semua perubahan dibatalkan.');
+            if (!$this->db->trans_commit()) throw new RuntimeException('Gagal menyelesaikan pembagian pembayaran.');
+            return ['ok'=>true,'message'=>'Metode pembayaran berhasil disimpan. Total pembayaran tetap sama.','line'=>$details[0],'lines'=>$details];
+        } catch (Throwable $error) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>$error->getMessage(),'status_code'=>422];
+        }
+    }
+
     public function update_payment_line_method(int $paymentLineId, int $paymentMethodId, int $actorEmployeeId): array
     {
         if ($paymentLineId <= 0) {
@@ -6148,6 +6263,7 @@ class Pos_model extends CI_Model
             'p.hpp_standard',
             'p.hpp_live_cache',
             'p.stock_mode',
+            'p.min_stock',
             'pd.code AS product_division_code',
             'pd.name AS product_division_name',
             'pc.id AS classification_id',
@@ -8798,6 +8914,7 @@ class Pos_model extends CI_Model
                 $orderUpdate['kitchen_status'] = 'VOID';
             }
             $this->db->where('id', $orderId)->update('pos_order', $orderUpdate);
+            $this->posorderstockservice->synchronize_order_stock_status($orderId);
             $this->insert_order_state_log($orderId, (string)($header['status'] ?? 'CONFIRMED'), $newOrderStatus, 'ORDER_VOID', $actorEmployeeId, 'Void POS #' . $voidId);
 
             $runtimeCancelledCount = 0;
@@ -9012,6 +9129,7 @@ class Pos_model extends CI_Model
             );
             $newOrderStatus = !empty($reversalState['has_active_lines']) ? 'REFUND_PARTIAL' : 'REFUND_FULL';
             $this->db->where('id', $orderId)->update('pos_order', ['status' => $newOrderStatus]);
+            $this->posorderstockservice->synchronize_order_stock_status($orderId);
             $this->insert_order_state_log($orderId, (string)($header['status'] ?? 'PAID'), $newOrderStatus, 'ORDER_REFUND', $actorEmployeeId, 'Refund POS #' . $refundId);
 
             $runtimeCancelledCount = 0;

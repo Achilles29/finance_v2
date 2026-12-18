@@ -66,15 +66,147 @@ $check(strpos($body, 'isDivisionRequestAccessible') < strpos($body, 'get_divisio
 $check(strpos($body, 'require_procurement_mutation_csrf()') < strpos($body, 'enqueue_division'), 'manual send is POST/CSRF guarded');
 $check(strpos($body, "\$payload['destination']") === false && strpos($body, "\$payload['phone']") === false, 'manual endpoint accepts no arbitrary recipients');
 $modelSource = file_get_contents(APPPATH . 'models/Module_notification_model.php');
+$centerController = file_get_contents(APPPATH . 'controllers/Notification_center.php');
+$centerView = file_get_contents($root . '/application/views/notifications/center.php');
+$check(strpos(file_get_contents(APPPATH . 'config/routes.php'), "'notification-center/test-send'] =") !== false && strpos($centerController, 'require_superadmin();') !== false && strpos($centerController, 'enqueue_test_now(') !== false, 'notification test-send endpoint is routed, superadmin-only, and enqueues validated tests');
+$check(strpos($modelSource, 'public function enqueue_test_now(') !== false && strpos($modelSource, "'test:'.bin2hex(random_bytes(16))") !== false && strpos($modelSource, 'bool $immediate = false') !== false && strpos($modelSource, "message_text LIKE '[UJI NOTIFIKASI]%'") !== false, 'test notifications bypass periodic delay and are prioritized by existing channel workers');
+$check(strpos($modelSource, '->where(\'channel\',$channel)->where(\'event_code\',$event)') !== false && strpos($modelSource, "->not_like('message_text','[UJI NOTIFIKASI]','after')") !== false && strpos($modelSource, 'Isi di bawah memakai format notifikasi operasional') !== false && strpos($modelSource, 'Belum ada pesan operasional untuk jenis ini.') !== false, 'test sends the latest actual event message and refuses to send a misleading generic sample');
+$check(strpos($modelSource, '$isTest || !empty($rule[\'is_enabled\'])') !== false && strpos($modelSource, '$isTest ? $this->available_targets($channel)') !== false && strpos($centerView, 'data-nc-test-send') !== false && strpos($centerView, 'data-nc-target-event') !== false, 'test sends use selected per-event recipients and do not change saved notification rules');
+$check(strpos($modelSource, '$isRealtime=') !== false && strpos($modelSource, 'state:') !== false && strpos($modelSource, 'Dibatalkan: data notifikasi real-time berubah sebelum terkirim.') !== false && strpos($modelSource, "where_in('status',['SENT','PENDING','PROCESSING','UNKNOWN'])") !== false, 'real-time reports deduplicate identical content, replace stale pending content, and enqueue changed states');
 $check(strpos($modelSource,'cm.member_name')!==false&&strpos($modelSource,'pos_order_line_extra')!==false&&strpos($modelSource,'u.code AS uom_code')!==false,'POS discovery loads customer, unit, and extra details');
 $check(strpos($modelSource, 'e.is_active=1') !== false && strpos($modelSource, 'ss.schedule_date BETWEEN ? AND ? AND (ad.checkin_at IS NULL OR ad.checkout_at IS NULL)') !== false && strpos($modelSource, "modify('first day of this month')") !== false, 'attendance scan is active employees and current month only');
 $check(strpos($modelSource, "elseif (\$row['schedule_date'] === \$date)") !== false && strpos($modelSource, "\$base . '|final'") !== false, 'today missing check-in remains a direct alert after shift end');
 $check(strpos($modelSource, 'Rincian lot dengan nilai terbesar:') !== false && strpos($modelSource, 'l.qty_balance AS qty') !== false, 'stagnant stock report includes named lot detail and quantity');
-$check(strpos($modelSource, 'p.is_active=1') !== false && strpos($modelSource, 'c.availability_status IN (\'OUT\',\'LIMITED\') AND c.is_dirty=0') !== false && strpos($modelSource, 'Ketersediaan produk POS (produk aktif)') !== false, 'stockout report filters active products and includes itemized availability');
-$check(strpos($modelSource, "DATE(a.posted_at)=?") !== false && strpos($modelSource, 'inv_component_adjustment_line') !== false && strpos($modelSource, 'ADJUSTMENT STOK HARI INI') !== false, 'adjustment report is today-only and itemizes material/component changes');
+$check(strpos($modelSource, "p.is_active=1") !== false && strpos($modelSource, 'prod_live.hidden_cats.') !== false && strpos($modelSource, 'resolve_live_availability') !== false && strpos($modelSource, 'bahan yang habis:') !== false && strpos($modelSource, 'availability_status') !== false, 'stockout alert follows dashboard category selections and lists missing recipe items');
+$check(isset(Module_notification::EVENTS['PURCHASE_SUGGESTION']) && strpos($modelSource, "\$mode === 'SCHEDULED'") !== false && strpos($modelSource, 'send_at_times_json') !== false && strpos($modelSource, 'Module_notification::scheduled_slot') !== false && strpos($modelSource, 'NOTIFICATION_PURCHASE_SUGGESTION') !== false && strpos($centerView, '[send_at_times][]') !== false, 'scheduled notification mode supports multiple per-event daily send times');
+$check(strpos($modelSource, "['REALTIME','PERIODIC','SCHEDULED']") !== false && strpos($centerView, 'value="SCHEDULED"') !== false && strpos($centerView, 'Jam harian') !== false, 'all notification types expose realtime, interval, and daily schedule options');
+$payrollSource = file_get_contents(APPPATH . 'models/Payroll_model.php');
+$check(isset(Module_notification::EVENTS['BONUS_TARGET_PROGRESS']) && strpos($modelSource, 'bonus_target_progress_message') !== false
+    && strpos($modelSource, "'BONUS_TARGET_PROGRESS'") !== false && strpos($modelSource, 'get_target_progress_snapshot') !== false
+    && strpos($modelSource, "if (\$event === 'BONUS_TARGET_PROGRESS') return ['SCHEDULED', 1440]") !== false,
+    'bonus target progress is a configurable daily report using live daily and month-to-date target snapshots');
+$check(strpos($payrollSource, "w.weight_scope <> 'EMPLOYEE' OR e.is_active = 1") !== false,
+    'employee-level global bonus weights exclude inactive employees');
+$check(strpos($modelSource, "DATE(a.posted_at)=?") !== false && strpos($modelSource, 'inv_component_adjustment_line') !== false && strpos($modelSource, 'ADJUSTMENT HARI INI (') !== false && strpos($modelSource, 'SPOIL') !== false && strpos($modelSource, 'header_note') !== false && strpos($modelSource, 'adjustment_no') === false, 'adjustment report is cumulative today, grouped, concise, and itemized');
+$waScheduleSource = file_get_contents(APPPATH . 'controllers/Whatsapp.php');
+$waCommandMenu = substr($waScheduleSource, strpos($waScheduleSource, 'private function waCommandMenuMessage('));
+$waCommandMenu = substr($waCommandMenu, 0, strpos($waCommandMenu, "\n    }"));
+$waCommandEndpoint = substr($waScheduleSource, strpos($waScheduleSource, 'public function api_group_command()'));
+$waCommandEndpoint = substr($waCommandEndpoint, 0, strpos($waCommandEndpoint, 'private function require_wa_group_command_service_auth()'));
+$check(strpos($waCommandMenu, '*hpp naik*') !== false && strpos($waCommandEndpoint, 'purchase_price_alert_messages(date(\'Y-m-d\'))') !== false && strpos($waCommandEndpoint, "'messages'") !== false && strpos($waCommandEndpoint, '$messages') !== false, 'WhatsApp group menu exposes immediate current-day HPP/unit-price report with multipart delivery');
+$namedStockStart = strpos($waScheduleSource, 'private function buildWaNamedStockReport(');
+$namedStockEnd = strpos($waScheduleSource, 'private function buildWaFinanceSummaryReport(', $namedStockStart);
+$namedStockSource = $namedStockStart !== false && $namedStockEnd !== false ? substr($waScheduleSource, $namedStockStart, $namedStockEnd - $namedStockStart) : '';
+$check(strpos($waCommandEndpoint, "^stok(?:\\s+(bahan\\s*baku|bahan|material|component|komponen))?") !== false
+    && strpos($waCommandMenu, '*stok fresh milk*') !== false
+    && strpos($namedStockSource, 'count(array_unique(array_column($exact, \'type\'))) > 1') !== false
+    && strpos($namedStockSource, 'stok bahan ') !== false && strpos($namedStockSource, 'stok component ') !== false
+    && strpos($namedStockSource, 'levenshtein($queryKey, $nameKey)') !== false
+    && strpos($namedStockSource, 'Nama yang mendekati:') !== false,
+    'WA named-stock command resolves material/component, asks on duplicate names, and suggests close matches for misspellings');
+$check(strpos($namedStockSource, 'closing_qty_content') !== false && strpos($namedStockSource, 'closing_qty_buy') !== false
+    && strpos($namedStockSource, 'avg_cost_per_content') !== false && strpos($namedStockSource, 'last_purchase_price') !== false
+    && strpos($namedStockSource, 'inv_component_monthly_stock') !== false && strpos($namedStockSource, 's.avg_cost') !== false,
+    'WA named-stock response reports current material base/pack stock, latest purchase price, and component HPP');
+$purchaseReportStart = strpos($waScheduleSource, 'private function buildWaPurchaseReport(');
+$purchaseReportEnd = strpos($waScheduleSource, 'private function waCashOutLabel(', $purchaseReportStart);
+$purchaseReportSource = $purchaseReportStart !== false && $purchaseReportEnd !== false ? substr($waScheduleSource, $purchaseReportStart, $purchaseReportEnd - $purchaseReportStart) : '';
+$poReportStart = strpos($waScheduleSource, 'private function buildWaPoSrReport(');
+$poReportEnd = strpos($waScheduleSource, 'private function waDivisionDestinationShortLabel(', $poReportStart);
+$poReportSource = $poReportStart !== false && $poReportEnd !== false ? substr($waScheduleSource, $poReportStart, $poReportEnd - $poReportStart) : '';
+$check(strpos($purchaseReportSource, 'waAttachGlobalMaterialStock($rows, $date, $monthKey)') !== false
+    && strpos($purchaseReportSource, 'inv_stock_movement_log') !== false
+    && strpos($purchaseReportSource, 'SUM(opening_qty_content)') !== false
+    && strpos($purchaseReportSource, 'global_stock_before_content') !== false
+    && strpos($purchaseReportSource, 'global_stock_after_content') !== false
+    && strpos($purchaseReportSource, 'Stok total ') !== false && strpos($purchaseReportSource, 'semua profil') !== false
+    && strpos($purchaseReportSource, '$stockProfileMatch') === false
+    && strpos($purchaseReportSource, 'COALESCE(l.material_id, i.material_id) AS report_material_id') !== false
+    && strpos($purchaseReportSource, 'waGlobalMaterialStockDetail($item)') !== false
+    && strpos($purchaseReportSource, 'waPurchasePriceChangeNote($item)') !== false
+    && strpos($purchaseReportSource, 'prev_l.unit_price') !== false && strpos($purchaseReportSource, 'prev_i.material_id') !== false
+    && strpos($purchaseReportSource, "'HPP'") !== false && strpos($purchaseReportSource, "'Harga satuan'") !== false
+    && strpos($purchaseReportSource, "buildWaPoSrReport(\$date, 'SR')") !== false
+    && strpos($purchaseReportSource, "'*Store Request (SR) ke Divisi:*'") !== false
+    && strpos($purchaseReportSource, '!$hasSrDetails') !== false
+    && strpos($poReportSource, 'waFormatDivisionRequestLine($row, $poQtyContent, true)') !== false
+    && strpos($poReportSource, 'current_stock.closing_qty_content') !== false
+    && strpos($waScheduleSource, 'waMaterialStockDetail($stockRow)') !== false
+    && strpos($waScheduleSource, 'Sisa stok sekarang:') !== false,
+    'WA purchase report retains profile details but shows global material stock before/after across all profiles; PO/SR retains profile stock');
+$check(strpos($waCommandMenu, '*produk kosong*') !== false && strpos($waCommandMenu, '*jadwal shift*') !== false
+    && strpos($waCommandMenu, '*produksi hari ini*') !== false
+    && strpos($waCommandMenu, 'waNotificationCommandMenuLines()') !== false
+    && strpos($waCommandEndpoint, 'buildWaEmptyProductsReport($date)') !== false
+    && strpos($waCommandEndpoint, 'buildWaShiftTodayReport($date)') !== false
+    && strpos($waCommandEndpoint, "buildWaNotificationSnapshotReport('COMPONENT_PRODUCTION_TODAY', \$groupJid, \$date)") !== false
+    && strpos($waCommandEndpoint, 'buildWaNotificationSnapshotReport($eventCode, $groupJid)') !== false,
+    'WhatsApp replies expose live empty products, shift roster, production today, and per-event notification snapshots');
+$waNotificationMapStart = strpos($waScheduleSource, 'private function waNotificationCommandMap(): array');
+$waNotificationMapEnd = strpos($waScheduleSource, 'private function buildWaNotificationSnapshotReport(', $waNotificationMapStart);
+$waNotificationMap = $waNotificationMapStart !== false && $waNotificationMapEnd !== false
+    ? substr($waScheduleSource, $waNotificationMapStart, $waNotificationMapEnd - $waNotificationMapStart) : '';
+$check(strpos($waNotificationMap, "Module_notification::events('WA')") !== false
+    && count(Module_notification::events('WA')) === count(Module_notification::events('TELEGRAM')) + 1
+    && isset(Module_notification::events('WA')['DAILY_SALES'])
+    && !isset(Module_notification::events('TELEGRAM')['DAILY_SALES']),
+    'WhatsApp notification request allowlist is derived from every Notification Center event, including WA-only events');
+$check(strpos($waScheduleSource, "foreach (Module_notification::events('WA') as \$eventCode => \$title)") !== false
+    && strpos($waScheduleSource, "'- *notif ' . \$eventCode . '* - ' . \$title") !== false,
+    'WhatsApp menu renders a named request command for every Notification Center event');
+$check(strpos($waCommandMenu, 'Request notifikasi terakhir (snapshot, tidak memicu kirim baru)') !== false,
+    'WhatsApp command menu lists every event as a requestable snapshot and clarifies no new send is triggered');
+$waGroupView = file_get_contents($root . '/application/views/wa/group.php');
+$waGroupController = file_get_contents(APPPATH . 'controllers/Whatsapp.php');
+$check(strpos($waGroupView, 'Sinkronkan Grup Bot') !== false
+    && strpos($waGroupController, "callBotApi('/internal/list-groups', 'POST'") !== false
+    && strpos($waGroupController, "strtolower(trim((string)(\$candidate['name'] ?? ''))) === 'bot'") !== false
+    && strpos($waGroupController, "'group_jid' => \$jid") !== false,
+    'WA group settings import the actual Bot group and JID from the connected WhatsApp session');
+$shiftSql = file_get_contents(dirname(__DIR__, 2) . '/sql/2026-10-21b_wa_shift_today_report.sql');
+$check(strpos($shiftSql, "'SHIFT_TODAY'") !== false && strpos($shiftSql, "'06:00:00'") !== false
+    && strpos($shiftSql, "LOWER(g.group_name) LIKE '%lapor%'") !== false
+    && strpos($waScheduleSource, "new DateTimeZone('Asia/Jakarta')") !== false,
+    'shift report is seeded at 06:00 WIB only to an active reporting group and scheduler uses Jakarta time');
+$waScheduleOptions = substr($waScheduleSource, strpos($waScheduleSource, 'private function waReportTypeOptions(): array'));
+$waScheduleOptions = substr($waScheduleOptions, 0, strpos($waScheduleOptions, "\n    }") + 7);
+$check(strpos($waScheduleOptions, 'ADJUSTMENT_TODAY') === false && strpos($waScheduleOptions, 'SHIFT_TODAY') !== false && strpos($waScheduleSource, 'Laporan adjustment otomatis sekarang dikelola melalui Notification Center.') !== false, 'shift is scheduled through WA reports while adjustment remains owned by Notification Center');
 $check(strpos($modelSource, 'private function notification_url(') !== false && strpos($modelSource, 'canonicalize_message_urls(') !== false && strpos($modelSource, 'canonicalMessage=$this->canonicalize_message_urls') !== false, 'CLI notifications canonicalize localhost links, including pending queued messages');
 $check(strpos($modelSource, 'Rincian:') !== false && strpos($modelSource, 'item_name') !== false && strpos($modelSource, 'list_inventory_health_rows(') !== false && strpos($modelSource, 'movement_ref_type') !== false, 'deficit, inventory mismatch, and unmatched consumption reports include concise actionable detail');
-$check(strpos($modelSource, 'status=\'PENDING\' AND request_date BETWEEN ? AND ?') !== false && strpos($modelSource, '\'status\'=>\'CANCELLED\'') !== false, 'attendance reminders match the current month and cancel obsolete queued reminders');
+$check(strpos($modelSource, "r.status='PENDING' AND r.request_date BETWEEN ? AND ?") !== false && strpos($modelSource, "'status'=>'CANCELLED'") !== false && strpos($modelSource, 'e.employee_name') !== false, 'attendance pending alerts name employees and cancel obsolete queued reminders');
+$check(strpos($modelSource, "modify('+15 minutes')") !== false && strpos($modelSource, 'ATTENDANCE_MISSING_CHECKOUT_MONTHLY') !== false, 'checkout alert waits 15 minutes and monthly recap has a separate setting');
+$check(strpos($modelSource, "modify('-2 days')") !== false && strpos($modelSource, "pr.status IN ('PENDING','APPROVED')") !== false && strpos($modelSource, 'Belum record absen masuk (3 hari terakhir)') !== false, 'missing check-in recap is limited to three days and skips employees with active requests');
+$deficitStart = strpos($modelSource, 'if (isset($due[\'STOCK_DEFICIT_ACTIVE\'])');
+$deficitEnd = strpos($modelSource, 'if (isset($due[\'STOCKOUT_ACTIVE\'])', $deficitStart);
+$deficitBlock = $deficitStart !== false && $deficitEnd !== false ? substr($modelSource, $deficitStart, $deficitEnd - $deficitStart) : '';
+$check(strpos($deficitBlock, 'SUM(d.qty_remaining)') !== false && strpos($deficitBlock, 'SUM(d.qty_remaining * d.estimated_unit_cost)') !== false && strpos($deficitBlock, 'GROUP_CONCAT(DISTINCT') !== false && strpos($deficitBlock, 'LOWER(TRIM(COALESCE(') !== false && strpos($deficitBlock, "'Bahan baku'") !== false && strpos($deficitBlock, "'Component'") !== false, 'active deficit notification consolidates same item/unit and locations with summed quantity and value');
+$priceAlertStart = strpos($modelSource, 'if (isset($due[\'PURCHASE_PRICE_SPIKE\'])');
+$priceAlertEnd = strpos($modelSource, 'if (isset($due[\'STOCKOUT_ACTIVE\'])', $priceAlertStart);
+$priceAlertBlock = $priceAlertStart !== false && $priceAlertEnd !== false ? substr($modelSource, $priceAlertStart, $priceAlertEnd - $priceAlertStart) : '';
+$priceHelperStart = strpos($modelSource, 'public function purchase_price_alert_messages(');
+$priceHelperEnd = strpos($modelSource, 'public function enqueue_grabfood_stock_alert(', $priceHelperStart);
+$priceHelper = $priceHelperStart !== false && $priceHelperEnd !== false ? substr($modelSource, $priceHelperStart, $priceHelperEnd - $priceHelperStart) : '';
+$check(strpos($priceAlertBlock, 'purchase_price_alert_messages($date)') !== false && strpos($priceHelper, "'HPP':'harga satuan'") !== false && strpos($priceHelper, 'rerata ') !== false && strpos($priceHelper, 'array_push($rows,...$batch)') !== false && strpos($priceHelper, 'division_name') !== false && strpos($priceHelper, 'purchase/item-price-monitor') !== false, 'purchase price alerts include every HPP/unit-price increase with last and average benchmarks, grouped locations, and complete pagination');
+$check(strpos($modelSource, "modify('first day of this month')") !== false && strpos($modelSource, '$nextMonthStart = $monthStart->modify(\'+1 month\')') !== false && strpos($modelSource, 'x.created_at >= ? AND x.created_at < ?') !== false && strpos($modelSource, 'mismatch bulan ini') !== false && strpos($modelSource, "c.availability_status IN ('OUT','LIMITED')") === false, 'POS availability health uses current unresolved state, month-to-date probes, and ignores valid cache age alone');
+$posHealthStart = strpos($modelSource, 'if (isset($due[\'POS_AVAILABILITY_HEALTH\'])');
+$posHealthEnd = strpos($modelSource, 'if (isset($due[\'POS_STOCK_COMMIT_HEALTH\'])', $posHealthStart);
+$posHealthBlock = $posHealthStart !== false && $posHealthEnd !== false ? substr($modelSource, $posHealthStart, $posHealthEnd - $posHealthStart) : '';
+$check(substr_count($posHealthBlock, 'p.is_active=1') >= 4, 'POS availability health counts and details include active products only');
+$check(isset(Module_notification::events('WA')['COMPONENT_PRODUCTION_TODAY'])
+    && strpos($modelSource, "'COMPONENT_PRODUCTION_TODAY' => 'COMPONENT_PRODUCTION'") !== false
+    && strpos($modelSource, 'if ($event === \'COMPONENT_PRODUCTION_TODAY\') return [\'REALTIME\', 5]') !== false,
+    'component production report is configurable and defaults to realtime scanning');
+$productionStart = strpos($modelSource, 'if (isset($due[\'COMPONENT_PRODUCTION_TODAY\'])');
+$productionEnd = strpos($modelSource, 'if (isset($due[\'STOCK_DEFICIT_ACTIVE\'])', $productionStart);
+$productionBlock = $productionStart !== false && $productionEnd !== false ? substr($modelSource, $productionStart, $productionEnd - $productionStart) : '';
+$check(strpos($productionBlock, "b.status='POSTED'") !== false && strpos($productionBlock, 'b.batch_date=?') !== false
+    && strpos($productionBlock, 'stock_before') !== false && strpos($productionBlock, 'stock_after') !== false
+    && strpos($productionBlock, 'total_input_cost') !== false && strpos($productionBlock, 'enqueue_report($channel,\'COMPONENT_PRODUCTION_TODAY\'') !== false,
+    'component production report includes posted-today batches, cost, before/after stock, and realtime content deduplication');
+$waSource = file_get_contents(APPPATH . 'controllers/Whatsapp.php');
+$waAttendance = substr($waSource, strpos($waSource, 'private function buildWaMissingAttendanceReport('));
+$waAttendance = substr($waAttendance, 0, strpos($waAttendance, 'private function buildWaPendingAttendanceRequestReport('));
+$check(strpos($waAttendance, "DATE_FORMAT(CURDATE(), '%Y-%m-01')") !== false, 'WhatsApp missing-attendance reply is restricted to this month');
 $check(strpos($modelSource, 'Rincian terdekat:') !== false && strpos($modelSource, 'Saldo stok negatif ditemukan') !== false && strpos($modelSource, 'Store request ') !== false, 'expiry, negative stock, and pending procurement reports are itemized');
 if (!in_array('--disposable', $argv, true)) {
     echo "Module notifications: {$checks} checks PASS (no DB/network).\n";

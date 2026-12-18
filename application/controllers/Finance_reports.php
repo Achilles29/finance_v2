@@ -94,6 +94,43 @@ class Finance_reports extends MY_Controller
             ->set_output(json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
+    public function mutation_reconciliation()
+    {
+        $this->require_permission('finance.mutation_reconciliation.index','view');
+        $this->load->model('Finance_mutation_reconciliation_model');
+        $date = static function($value,$fallback) {
+            $value=(string)$value; $d=DateTime::createFromFormat('!Y-m-d',$value);
+            return $d && $d->format('Y-m-d')===$value ? $value : $fallback;
+        };
+        $from=$date($this->input->get('from'),date('Y-m-d'));
+        $to=$date($this->input->get('to'),$from);
+        if ($to<$from) $to=$from;
+        $filters=['from'=>$from,'to'=>$to,'account_id'=>max(0,(int)$this->input->get('account_id')),'direction'=>in_array($this->input->get('direction'),['IN','OUT'],true)?$this->input->get('direction'):'','module'=>mb_substr((string)$this->input->get('module'),0,40),'q'=>mb_substr(trim((string)$this->input->get('q')),0,100),'status'=>in_array($this->input->get('status'),['UNCHECKED','MATCHED','OPEN','POSTED'],true)?$this->input->get('status'):'','page'=>$this->page(),'limit'=>in_array((int)$this->input->get('limit'),[25,50,100,250],true)?(int)$this->input->get('limit'):50];
+        $this->render('finance/mutation_reconciliation',[
+            'page_title'=>'Rekonsiliasi Mutasi','active_menu'=>'finance.mutation_reconciliation','finance_tab_active'=>'mutation-reconciliation',
+            'filters'=>$filters,'dashboard'=>$this->Finance_mutation_reconciliation_model->dashboard($filters),
+            'can_edit'=>$this->can('finance.mutation_reconciliation.index','edit'),'reconciliation_csrf'=>$this->reconciliation_csrf(),
+            'report_categories'=>Finance_mutation_policy::categories(),'settlement_options'=>Finance_settlement_control::options($this->db),
+            'save_url'=>site_url('finance-reports/mutation-reconciliation/save'),
+        ]);
+    }
+
+    public function mutation_reconciliation_save()
+    {
+        if (!$this->require_reconciliation_csrf()) return;
+        $this->require_permission('finance.mutation_reconciliation.index','edit');
+        $this->load->model('Finance_mutation_reconciliation_model');
+        $payload=$this->cash_reconciliation_payload();
+        foreach ($payload as $key=>$value) {
+            if ($key==='source_ids' && is_array($value) && count($value)<=500 && count(array_filter($value,'is_scalar'))===count($value)) continue;
+            if (!is_scalar($value) && $value!==null) {
+                $this->cash_reconciliation_json(['ok'=>false,'message'=>'Isian rekonsiliasi tidak valid.'],400); return;
+            }
+        }
+        $result=$this->Finance_mutation_reconciliation_model->save($payload,$this->actor_user_id());
+        $this->cash_reconciliation_json($result,empty($result['ok'])?422:200);
+    }
+
     public function cash_reconciliation()
     {
         $this->require_permission('finance.cash_reconciliation.index', 'view');
@@ -592,7 +629,7 @@ class Finance_reports extends MY_Controller
         $this->require_permission('finance.target.index', 'view');
 
         $tab = strtolower(trim((string)$this->input->get('tab', true)));
-        if (!in_array($tab, ['list', 'progress', 'guide'], true)) {
+        if (!in_array($tab, ['list', 'progress', 'templates', 'guide'], true)) {
             $tab = 'list';
         }
 
@@ -647,7 +684,51 @@ class Finance_reports extends MY_Controller
             'division_options' => $this->Finance_report_model->division_options(),
             'company_accounts' => $this->Finance_report_model->active_company_accounts(),
             'metric_catalog' => $this->Finance_report_model->metric_catalog_options(),
+            'target_templates' => $this->Finance_report_model->list_target_month_templates(),
+            'target_template_bonus_rules' => $this->Finance_report_model->target_template_bonus_rule_options(),
+            'target_template_result' => in_array((string)$this->input->get('template_result', true), ['success', 'warning', 'error'], true) ? (string)$this->input->get('template_result', true) : '',
+            'target_template_message' => trim((string)$this->input->get('template_message', true)),
         ]);
+    }
+
+    public function target_template_store()
+    {
+        if ($this->input->method() !== 'post') show_404();
+        $this->require_permission('finance.target.index', 'create');
+        $result = $this->Finance_report_model->save_target_month_template($this->input->post(NULL, true) ?: [], $this->actor_user_id());
+        $this->session->set_flashdata(!empty($result['ok']) ? 'success' : 'error', (string)($result['message'] ?? 'Gagal menyimpan template target.'));
+        redirect('finance-reports/targets?tab=templates');
+    }
+
+    public function target_template_generate()
+    {
+        if ($this->input->method() !== 'post') show_404();
+        $this->require_permission('finance.target.index', 'create');
+        $actorUserId = $this->actor_user_id();
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
+        $result = $this->Finance_report_model->generate_target_month_from_template(
+            (int)$this->input->post('template_id', true),
+            trim((string)$this->input->post('period', true)),
+            $actorUserId
+        );
+        if (!empty($result['ok'])) {
+            $this->load->model('Payroll_model');
+            $bonusSync = $this->Payroll_model->sync_bonus_template_period(
+                (int)$this->input->post('template_id', true),
+                trim((string)$this->input->post('period', true)),
+                $actorUserId
+            );
+            $result['message'] = trim((string)($result['message'] ?? '')) . ' ' . (string)($bonusSync['message'] ?? 'Sinkronisasi bonus gagal.');
+            if (empty($bonusSync['ok'])) $result['warning'] = true;
+        }
+        $query = http_build_query([
+            'tab' => 'templates',
+            'template_result' => empty($result['ok']) ? 'error' : (!empty($result['warning']) ? 'warning' : 'success'),
+            'template_message' => (string)($result['message'] ?? 'Gagal menerapkan template target.'),
+        ]);
+        redirect('finance-reports/targets?' . $query);
     }
 
     public function target_realize_bulk()

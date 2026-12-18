@@ -55,11 +55,12 @@ $check(count($guideTabs[0] ?? []) === 3
     && strpos($source['guide_view'], 'Admin Server') !== false
     && strpos($source['guide_view'], 'Jika Bermasalah') !== false,
     'guide presents exactly three user-friendly role-based tabs');
-$check(count($settingsTabs[0] ?? []) === 2
-    && strpos($source['settings_view'], 'Saya pengguna aplikasi') !== false
-    && strpos($source['settings_view'], 'Tugas admin server') !== false
-    && strpos($source['settings_view'], 'Saya sudah membuat bot, lalu apa?') !== false,
-    'settings presents a concise user-first setup assistant and a separate server-admin tab');
+$check(count($settingsTabs[0] ?? []) === 6
+    && strpos($source['settings_view'], 'Koneksi Bot') !== false
+    && strpos($source['settings_view'], 'Tujuan Chat') !== false
+    && strpos($source['settings_view'], 'Tes Pesan') !== false
+    && strpos($source['settings_view'], 'Tugas admin server') !== false,
+    'settings separates overview, connection, targets, tests, notifications and server administration');
 foreach (['setup_check_bot'=>'tg_bot_check_csrf','setup_discover_targets'=>'tg_target_discovery_csrf',
     'setup_save_discovered_target'=>'tg_discovered_target_save_csrf','setup_install_webhook'=>'tg_webhook_install_csrf',
     'setup_check_webhook'=>'tg_webhook_check_csrf'] as $action => $csrfField) {
@@ -106,8 +107,9 @@ $check(
     'webhook requires the environment secret in the official header'
 );
 $check(
-    strpos($source['webhook'], "['GROUP', 'SUPERGROUP', 'CHANNEL']") !== false
+    strpos($source['webhook'], "['GROUP', 'SUPERGROUP', 'CHANNEL', 'PRIVATE']") !== false
         && strpos($source['webhook'], 'active_target_by_chat') !== false
+        && strpos($source['webhook'], "empty(\$target['allow_commands'])") !== false
         && strpos($source['model'], "where('is_active', 1)") !== false,
     'webhook accepts only active allowlisted internal targets'
 );
@@ -258,8 +260,9 @@ $check(is_array($safeMigration)
     && ($safeMigration['classification'] ?? '') === 'seed'
     && hash_file('sha256', $root . '/' . $paths['safe_sql']) === ($safeMigration['sha256'] ?? ''),
     'safe activation migration has exact order, dependency, class, and checksum');
-$check(count($catalog['migrations'] ?? []) === 27 && count($catalog['legacy_unmanaged_sql'] ?? []) === 7,
-    'catalog contains exactly twenty-seven managed and seven legacy SQL files');
+$newMigration = array_values(array_filter($catalog['migrations'] ?? [], static fn(array $entry): bool => ($entry['id'] ?? '') === '2026-11-01a-telegram-commands-private'));
+$check(count($newMigration) === 1 && hash_file('sha256', $root . '/' . $newMigration[0]['path']) === $newMigration[0]['sha256'],
+    'private-command migration is catalogued exactly once with matching checksum');
 
 if (!defined('BASEPATH')) {
     define('BASEPATH', $root . '/system/');
@@ -327,24 +330,25 @@ $check(strpos($source['controller'], '!$this->Telegram_model->is_enabled()') !==
     'webhook install and switch activation enforce server URL/config, active target, and enabled prerequisites in backend');
 $secretPosition = strpos($source['webhook'], 'if (!$this->valid_secret())');
 $readyPosition = strpos($source['webhook'], 'if (!$this->Telegram_model->ready())');
-$disabledPosition = strpos($source['webhook'], 'if (!$this->Telegram_model->is_enabled())');
+$disabledPosition = strpos($source['webhook'], 'if (!$target || !$this->Telegram_model->is_enabled())');
 $check($secretPosition !== false && $readyPosition > $secretPosition && $disabledPosition > $readyPosition
-    && strpos($source['webhook'], "['ok' => true, 'ignored' => true, 'disabled' => true]") !== false,
-    'valid-secret webhook returns 503 only for missing schema and ACKs disabled switch with ignored+disabled');
-$check(strpos($source['client'], "getenv('FINANCE_TELEGRAM_BOT_TOKEN')") !== false
-    && strpos($source['client'].$source['webhook'], "getenv('FINANCE_TELEGRAM_WEBHOOK_SECRET')") !== false
+    && strpos($source['webhook'], "'disabled' => !\$this->Telegram_model->is_enabled()") !== false
+    && strpos($source['webhook'], 'observe_chat') !== false,
+    'disabled webhook only records discovery metadata and ACKs without report delivery');
+$check(strpos($source['client'], "Telegram_config::value('FINANCE_TELEGRAM_BOT_TOKEN')") !== false
+    && strpos($source['client'].$source['webhook'], "Telegram_config::value('FINANCE_TELEGRAM_WEBHOOK_SECRET')") !== false
     && strpos($source['client'], 'FINANCE_TELEGRAM_WEBHOOK_URL') !== false
     && preg_match('/curl_error|log_message|[\'\"]description[\'\"]/', $source['client']) !== 1,
-    'client uses canonical environment names and exposes no raw Telegram diagnostics');
+    'client uses canonical secret-provider keys and exposes no raw Telegram diagnostics');
 $check(strpos($source['client'], "private const API_BASE = 'https://api.telegram.org'") !== false
     && strpos($source['client'], "['sendMessage', 'getMe', 'getWebhookInfo', 'getUpdates', 'setWebhook']") !== false
     && strpos($source['client'], 'CURLOPT_FOLLOWLOCATION=>false') !== false
     && strpos($source['client'], 'CURLOPT_SSL_VERIFYPEER=>true') !== false,
     'API host/method allowlist, no redirects, and TLS verification are hardcoded');
-$check(strpos($source['client'], "'drop_pending_updates'=>\$firstInstall") !== false
+$check(strpos($source['client'], "'drop_pending_updates'=>false") !== false
     && strpos($source['client'], "'url_matches_configured'") !== false
     && strpos($source['client'], 'hash_equals($canonicalUrl') !== false,
-    'install drops pending updates only on first install and verifies exact canonical URL without returning it');
+    'install preserves pending updates and verifies exact canonical URL without returning it');
 $check(strpos($source['model'], "setting('telegram.enabled', '0')") !== false
     && strpos($source['safe_sql'], 'updated_by IS NULL') !== false
     && strpos($source['safe_sql'], 'description = VALUES(description)') !== false,
@@ -368,13 +372,10 @@ $check(
     'DB-free omzet fixture enforces receipt date precedence plus cross-date partial/full refund semantics'
 );
 $check(
-    strpos($source['report'], "where('payment_status', 'PAID')") !== false
-        && strpos($source['report'], "where_in('payment_type', ['FINAL', 'DEPOSIT'])") !== false
-        && substr_count($source['report'], 'COALESCE(paid_at, created_at)') >= 2
-        && strpos($source['report'], "where('refund_status', 'POSTED')") !== false
-        && strpos($source['report'], "where('refunded_at >=', \$start)") !== false
-        && strpos($source['report'], "where('refunded_at <', \$end)") !== false,
-    'runtime omzet query mirrors the DB-free receipt/refund contract'
+    strpos($source['report'], 'use Operational_message_reports;') !== false
+        && strpos($source['report'], "buildWaDynamicReport('OMZET_TODAY', \$date)") !== false
+        && strpos($source['report'], "buildWaDynamicReport('PURCHASE_TODAY', \$date)") !== false,
+    'runtime reports share the existing WhatsApp omzet and purchase builders'
 );
 
 if ($failures !== []) {

@@ -1609,6 +1609,12 @@ class Master extends MY_Controller
             $data[$name] = $val;
         }
 
+        if (in_array((string)($cfg['table'] ?? ''), ['mst_product', 'mst_component'], true)
+            && array_key_exists('min_stock', $data)
+            && ($data['min_stock'] === null || $data['min_stock'] === '')) {
+            $data['min_stock'] = 0;
+        }
+
         if (!empty($cfg['code_input']) && !array_key_exists((string)$cfg['code_input'], $data)) {
             $codeInput = (string)$cfg['code_input'];
             $codeVal = $this->input->post($codeInput, true);
@@ -3771,6 +3777,7 @@ class Master extends MY_Controller
                     ['product_division_id', 'Divisi Produk', 'required|integer'],
                     ['component_category_id', 'Kategori', 'required|integer'],
                     ['uom_id', 'Satuan', 'required|integer'],
+                    ['min_stock', 'Stok Minimum', 'numeric|greater_than_equal_to[0]'],
                 ],
                 'fields' => [
                     ['name' => 'component_code', 'label' => 'Kode', 'type' => 'text'],
@@ -3801,6 +3808,7 @@ class Master extends MY_Controller
                     ['key' => 'component_name', 'label' => 'Nama'],
                     ['key' => 'component_type', 'label' => 'Tipe'],
                     ['key' => 'product_division_id_label', 'label' => 'Divisi Produk'],
+                    ['key' => 'min_stock', 'label' => 'Min Stok'],
                     ['key' => 'is_active', 'label' => 'Status', 'type' => 'status'],
                 ],
             ],
@@ -3826,6 +3834,7 @@ class Master extends MY_Controller
                     ['classification_id', 'Klasifikasi', 'required|integer'],
                     ['product_category_id', 'Kategori', 'required|integer'],
                     ['uom_id', 'Satuan', 'required|integer'],
+                    ['min_stock', 'Stok Minimum', 'numeric|greater_than_equal_to[0]'],
                 ],
                 'fields' => [
                     ['name' => 'product_code', 'label' => 'Kode', 'type' => 'text', 'readonly' => true],
@@ -3853,6 +3862,7 @@ class Master extends MY_Controller
                         ['value' => 'MANUAL_OUT', 'label' => 'Habis'],
                         ['value' => 'AUTO', 'label' => 'Auto'],
                     ]],
+                    ['name' => 'min_stock', 'label' => 'Stok Minimum (satuan jual)', 'type' => 'number', 'step' => '0.0001', 'default' => 10],
                     ['name' => 'photo_path', 'label' => 'Path Foto', 'type' => 'text', 'readonly' => true],
                     ['name' => 'photo_mime', 'label' => 'Mime Foto', 'type' => 'text', 'readonly' => true],
                     ['name' => 'show_pos', 'label' => 'Tampil di POS', 'type' => 'checkbox'],
@@ -3873,6 +3883,7 @@ class Master extends MY_Controller
                     ['key' => 'show_online_food', 'label' => 'Online', 'type' => 'bool'],
                     ['key' => 'hpp_live_total', 'label' => 'HPP Live', 'type' => 'money'],
                     ['key' => 'hpp_live_percent_total', 'label' => '% HPP / Profit', 'type' => 'product_hpp_profit'],
+                    ['key' => 'min_stock', 'label' => 'Stok Minimum'],
                     ['key' => 'stock_mode', 'label' => 'Stok / Status', 'type' => 'product_stock_status'],
                 ],
             ],

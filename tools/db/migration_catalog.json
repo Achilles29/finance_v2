@@ -516,6 +516,168 @@
       "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation", "2026-09-06i-a3-sidebar-task-oriented-layout", "2026-10-07d-notification-delivery-policy"],
       "classification": "schema",
       "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-20a-purchase-price-monitor-menu",
+      "order": 2026102001,
+      "path": "sql/2026-10-20a_purchase_price_monitor_menu.sql",
+      "sha256": "0e26319a8a581aef8b0efffbc96c5f8ebe0133ba1ab8ed9f9701310bbd553f0d",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "seed",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-20b-wa-group-command-reply-setting",
+      "order": 2026102002,
+      "path": "sql/2026-10-20b_wa_group_command_reply_setting.sql",
+      "sha256": "4b0c78630dbeab3fcf624ad5b165c5ef110895b1024d6c986b51017d180ec0e3",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-20c-notification-purchase-suggestion-time",
+      "order": 2026102003,
+      "path": "sql/2026-10-20c_notification_purchase_suggestion_time.sql",
+      "sha256": "763d86e1e4e58ca1c253ed8b904de7b1ad22b115c036ff4a2295f2b64c823d60",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-20d-product-min-stock",
+      "order": 2026102004,
+      "path": "sql/2026-10-20d_product_min_stock.sql",
+      "sha256": "625006eb448bc69a5ee5871eec5458b9cbc73a544a6d9e5185081376a6f6affb",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-20e-set-product-component-min-stock",
+      "order": 2026102005,
+      "path": "sql/2026-10-20e_set_product_component_min_stock.sql",
+      "sha256": "2fdd93927827c95d456b542697de033a73bbc9194d2d9bdc76438adf9001955f",
+      "dependencies": ["2026-10-20d-product-min-stock"],
+      "classification": "data",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-20f-notification-daily-schedule-all-events",
+      "order": 2026102006,
+      "path": "sql/2026-10-20f_notification_daily_schedule_all_events.sql",
+      "sha256": "c34fc34c41af3d3538db12fdf4e35bcfd4e3136db31a2184bb3197b14ee2f7ad",
+      "dependencies": ["2026-10-07d-notification-delivery-policy", "2026-10-20c-notification-purchase-suggestion-time"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-21a-purchase-database-online-offers",
+      "order": 2026102101,
+      "path": "sql/2026-10-21a_purchase_database_online_offers.sql",
+      "sha256": "1e4c11462c64979ffc2d57283fb00868b58af92deb957010f81c309565786034",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-21b-wa-shift-today-report",
+      "order": 2026102102,
+      "path": "sql/2026-10-21b_wa_shift_today_report.sql",
+      "sha256": "2e1b78843a3ee8a00168d1a946215f7d8286a480eebb715fd6f0c40e4f3cc204",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-31a-upsell-multi-schedule",
+      "order": 2026103101,
+      "path": "sql/2026-10-31a_upsell_multi_schedule.sql",
+      "sha256": "f9299fa5cee8203df5f6da624aa474ff3344889847c60e6eaed2f1392b223e9d",
+      "dependencies": ["2026-10-20f-notification-daily-schedule-all-events"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-31b-notification-event-code-length",
+      "order": 2026103102,
+      "path": "sql/2026-10-31b_notification_event_code_length.sql",
+      "sha256": "da46088c3369391f924591be1524d6f81146ad4df257510724fd45d2ce707bd3",
+      "dependencies": ["2026-10-31a-upsell-multi-schedule"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-31c-upsell-stock-coverage",
+      "order": 2026103103,
+      "path": "sql/2026-10-31c_upsell_stock_coverage.sql",
+      "sha256": "1f66629641182e293466d6c4bd1b10952dce571debd81f8d217b685411ae6cc9",
+      "dependencies": ["2026-10-31a-upsell-multi-schedule"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-31d-shrinkage-report-menu",
+      "order": 2026103104,
+      "path": "sql/2026-10-31d_shrinkage_report_menu.sql",
+      "sha256": "64ddd80568aea8e26af714506820aa0144bfa137dd6596527151d44379d0802a",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "data",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-10-31e-shrinkage-realtime-notification",
+      "order": 2026103105,
+      "path": "sql/2026-10-31e_shrinkage_realtime_notification.sql",
+      "sha256": "1569851e2521ebae9c6e00384bd14903b375d6991d3cb03caddf3aa1c0461182",
+      "dependencies": ["2026-10-31d-shrinkage-report-menu", "2026-10-31b-notification-event-code-length"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-11-01a-telegram-commands-private",
+      "order": 2026110101,
+      "path": "sql/2026-11-01a_telegram_commands_private.sql",
+      "sha256": "1fc3ddac5884b5c834692baf8b56ef55985f756911d53d6ab06be6342ecebd9a",
+      "dependencies": ["2026-09-05a-telegram-bot-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-12-04a-landing-roastery-categories",
+      "order": 2026120401,
+      "path": "sql/2026-12-04a_landing_roastery_categories.sql",
+      "sha256": "02cd965fe6cab9893d2d6687ee1ecefb3157883430a3fc1c84d2084d67527716",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-12-07a-website-analytics",
+      "order": 2026120701,
+      "path": "sql/2026-12-07a_website_analytics.sql",
+      "sha256": "01516d7b0bda37934595c0e38a374e0867f5dbec6aadc9f796075ddea77662fd",
+      "dependencies": ["2026-09-04c-a5-schema-migration-registry-foundation"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-12-08a-website-analytics-multisite",
+      "order": 2026120801,
+      "path": "sql/2026-12-08a_website_analytics_multisite.sql",
+      "sha256": "748df0d16da475c44345204ecfd4de3d963102f1b3a3a2ede7408cb2752e5373",
+      "dependencies": ["2026-12-07a-website-analytics"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
+    },
+    {
+      "id": "2026-12-08b-website-visitor-metadata",
+      "order": 2026120802,
+      "path": "sql/2026-12-08b_website_visitor_metadata.sql",
+      "sha256": "95c1363fee41b6cd76bbbdbf446063eb7914b479e7e46349fd8d1eba2fb16422",
+      "dependencies": ["2026-12-08a-website-analytics-multisite"],
+      "classification": "schema",
+      "policies": ["clean_install", "upgrade"]
     }
   ]
 }

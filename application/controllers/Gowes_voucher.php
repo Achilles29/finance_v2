@@ -6,6 +6,7 @@ class Gowes_voucher extends CI_Controller
     public function __construct()
     {
         parent::__construct();
+        show_error('Program klaim voucher GOWES telah berakhir.',410);
         $this->load->model('Gowes_voucher_model');
         $this->output->set_header('Cache-Control: private, no-store');
         $this->output->set_header('Referrer-Policy: no-referrer');

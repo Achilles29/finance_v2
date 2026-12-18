@@ -695,6 +695,7 @@ document.addEventListener('DOMContentLoaded', function () {
           <div class="pos-stock-live-note">${escapeHtml(row.product_code || '-')} | ${escapeHtml(row.product_division_name || '-')}</div>
           <div class="pos-stock-live-note">${escapeHtml(row.classification_name || '-')} | ${escapeHtml(row.product_category_name || '-')}</div>
           <div class="pos-stock-live-note mt-1">Harga jual ${money(row.selling_price || 0)}</div>
+          <div class="pos-stock-live-note">Stok minimum ${number(row.min_stock || 0)} ${escapeHtml(row.live && row.live.stock_level_status === 'CRITICAL' ? '· KRITIS' : '')}</div>
         </td>
         <td>
           <div>${statusBadge(row.cache ? row.cache.status : '')}</div>
@@ -713,6 +714,7 @@ document.addEventListener('DOMContentLoaded', function () {
               <div>${statusBadge(row.live.status)}</div>
               <div class="mt-2 pos-stock-live-kv pos-stock-live-summary">
                 <strong>Qty live</strong><span>${number(row.live.qty)}</span>
+            <strong>Ambang minimum</strong><span>${number(row.live.min_stock || 0)}</span>
                 <strong>HPP live</strong><span>${number(row.live.hpp, 6)}</span>
                 <strong>Bottleneck</strong><span>${escapeHtml(row.live.bottleneck || '-')}</span>
                 <strong>Recipe sources</strong><span>${escapeHtml(String(row.live.line_count || 0))}</span>

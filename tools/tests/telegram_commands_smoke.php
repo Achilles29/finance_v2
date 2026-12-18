@@ -1,0 +1,41 @@
+<?php
+declare(strict_types=1);
+define('BASEPATH',dirname(__DIR__,2).'/system/');
+define('APPPATH',dirname(__DIR__,2).'/application/');
+require APPPATH.'libraries/Telegram_command.php';
+require APPPATH.'libraries/TelegramBotClient.php';
+$n=0;
+function check(bool $ok,string $label):void {global $n;if(!$ok)throw new RuntimeException($label);$n++;}
+foreach (['/menu','/start','menu','help'] as $text) check(Telegram_command::parse($text,'cacacia_bot')['text']==='menu','menu alias');
+check(Telegram_command::parse('/omzet@cacacia_bot kemarin','cacacia_bot')['text']==='omzet kemarin','targeted command');
+check(Telegram_command::parse('/omzet@other_bot','cacacia_bot')===null,'other bot ignored');
+check(Telegram_command::parse('/omzet@cacacia_bot','')===null,'unknown bot identity fails closed');
+check(Telegram_command::parse('obrolan biasa','cacacia_bot')===null,'normal conversation ignored');
+check(Telegram_command::parse(str_repeat('x',501),'cacacia_bot')===null,'bounded command');
+foreach (['/stok_kritis kemarin'=>'stok kritis kemarin','/stok_mismatch'=>'stok mismatch','/top_produk'=>'top produk','/notif INVENTORY_MISMATCH'=>'notif inventory_mismatch'] as $text=>$want) check(Telegram_command::parse($text,'cacacia_bot')['text']===$want,'normalization '.$text);
+foreach (['mutasi in nominal:100','/input mutasi out nominal:1','mutasi transfer'] as $text) check(Telegram_command::parse($text,'cacacia_bot')['command']==='blocked','mutations blocked');
+$now=new DateTimeImmutable('2026-11-01 00:05:00',new DateTimeZone('Asia/Jakarta'));
+check(Telegram_command::date('belanja kemarin',$now)==='2026-10-31','month boundary');
+check(Telegram_command::date('po besok',$now)==='2026-11-02','tomorrow');
+check(Telegram_command::date('omzet 2026-10-15',$now)==='2026-10-15','explicit date');
+try {Telegram_command::date('omzet 2026-02-30',$now);check(false,'invalid date accepted');}catch(InvalidArgumentException $e){check(true,'invalid date rejected');}
+check(TelegramBotClient::valid_target_id('12345','PRIVATE'),'private positive');
+check(!TelegramBotClient::valid_target_id('-12345','PRIVATE'),'private negative rejected');
+check(!TelegramBotClient::valid_target_id('12345','SUPERGROUP'),'group positive rejected');
+check(TelegramBotClient::valid_target_id('-10012345','SUPERGROUP'),'group negative');
+$candidates=TelegramBotClient::sanitize_discovery_updates([['message'=>['chat'=>['id'=>12345,'type'=>'private','first_name'=>'Owner'],'text'=>'sensitive','from'=>['phone'=>'secret']]]]);
+check($candidates===[['chat_id'=>'12345','target_type'=>'PRIVATE','title'=>'Owner']],'discovery emits metadata only');
+$text=str_repeat("Ringkasan \xF0\x9F\x93\x8A\n",1000);
+$parts=TelegramBotClient::split_message($text);
+check(count($parts)>1,'long report split');
+check(implode('',$parts)===trim($text),'no lost content');
+foreach($parts as $part)check(strlen($part)<=3800&&mb_check_encoding($part,'UTF-8'),'bounded UTF-8 chunk');
+$source=file_get_contents(APPPATH.'controllers/Telegram_webhook.php');
+check(strpos($source,"empty(\$target['allow_commands'])")!==false,'command permission checked');
+check(strpos($source,"\$message['forward_origin']")!==false,'forward guard');
+check(strpos($source,"\$message['sender_chat']")!==false,'anonymous sender guard');
+$shared=file_get_contents(APPPATH.'libraries/Operational_message_reports.php');
+check(strpos(file_get_contents(APPPATH.'controllers/Whatsapp.php'),'use Operational_message_reports;')!==false,'WA uses shared reports');
+check(strpos(file_get_contents(APPPATH.'libraries/TelegramReportService.php'),'use Operational_message_reports;')!==false,'Telegram uses shared reports');
+check(strpos($shared,'handleWaMutationInputCommand')===false,'no mutation handler in shared reports');
+echo "Telegram commands: PASS ($n checks, no network/database).\n";

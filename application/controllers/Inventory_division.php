@@ -706,6 +706,26 @@ class Inventory_division extends Purchase
             $this->jsonError((string)($snapshot['message'] ?? 'Profil stok tidak dapat diverifikasi.'), 409);
             return;
         }
+        $allProfileRecon = !empty($payload['recon_all_profiles'])
+            && ((int)($snapshot['material_id'] ?? 0) > 0 || (int)($snapshot['item_id'] ?? 0) > 0);
+        if ($allProfileRecon) {
+            $snapshot = $this->current_material_all_profile_recon_snapshot(
+                $snapshot,
+                $opnameDate,
+                $divisionId,
+                $destination
+            );
+            if (!($snapshot['ok'] ?? false)) {
+                $this->jsonError((string)($snapshot['message'] ?? 'Stok seluruh profil tidak dapat diverifikasi.'), 409);
+                return;
+            }
+            if (array_key_exists('system_qty_content', $payload)
+                && abs((float)$payload['system_qty_content'] - (float)($snapshot['system_qty_content'] ?? 0)) > 0.0001
+            ) {
+                $this->jsonError('Stok total seluruh profil sudah berubah sejak halaman dibuka. Muat ulang detail defisit, periksa saldo terbaru, lalu ulangi recon.', 409);
+                return;
+            }
+        }
         $identityError = $this->validate_material_recon_payload_identity($payload, $snapshot);
         if ($identityError !== null) {
             $this->jsonError($identityError, 409);
@@ -747,6 +767,7 @@ class Inventory_division extends Purchase
                     'buy_uom_id' => $snapshot['buy_uom_id'] ?? null,
                     'content_uom_id' => $snapshot['content_uom_id'] ?? null,
                     'profile_key' => $snapshot['profile_key'] ?? $identKey,
+                    'match_all_profiles' => $allProfileRecon,
                     'qty_available' => $physicalQty,
                     'estimated_unit_cost' => (float)($snapshot['avg_cost_per_content'] ?? 0),
                     'source_module' => 'INVENTORY_RECON',
@@ -760,16 +781,83 @@ class Inventory_division extends Purchase
                     return;
                 }
                 if ((float)($settlement['settled_qty'] ?? 0) <= 0.0001) {
-                    $this->jsonError('Tidak ditemukan defisit terbuka dengan barang, area, UOM, dan profil yang sama.', 422);
+                    $this->jsonError($allProfileRecon
+                        ? 'Tidak ditemukan defisit terbuka untuk bahan, lokasi, dan UOM isi ini.'
+                        : 'Tidak ditemukan defisit terbuka dengan barang, area, UOM, dan profil yang sama.', 422);
                     return;
                 }
                 $this->jsonOk([
                     'settlement_only' => true,
                     'settled_qty' => (float)($settlement['settled_qty'] ?? 0),
                     'adjustment_id' => 0,
-                ], 'Stok sistem sudah sesuai dengan hitungan fisik. Defisit yang profilnya sama berhasil ditutup tanpa adjustment baru.');
+                ], $allProfileRecon
+                    ? 'Stok sistem seluruh profil sudah sesuai dengan hitungan fisik. Defisit bahan ditutup tanpa adjustment baru.'
+                    : 'Stok sistem sudah sesuai dengan hitungan fisik. Defisit yang profilnya sama berhasil ditutup tanpa adjustment baru.');
                 return;
             }
+        }
+
+        if ($allProfileRecon) {
+            $physicalQty = round((float)($payload['physical_qty_content'] ?? 0), 4);
+            if ($physicalQty < 0) {
+                $this->jsonError('Stok fisik tidak boleh bernilai negatif.', 422);
+                return;
+            }
+            $globalAdjustment = $this->post_material_all_profile_recon_adjustment(
+                $snapshot,
+                $opnameDate,
+                $divisionId,
+                $destination,
+                $physicalQty,
+                trim((string)($payload['notes'] ?? '')),
+                (int)($this->current_user['id'] ?? 0)
+            );
+            if (!($globalAdjustment['ok'] ?? false)) {
+                $this->jsonError((string)($globalAdjustment['message'] ?? 'Recon seluruh profil gagal.'), 422);
+                return;
+            }
+
+            $settlement = ['ok' => true, 'settled_qty' => 0.0];
+            if ($settleOpenDeficit && $physicalQty > 0.0001) {
+                $this->load->library('InventoryDeficitService');
+                if (!$this->inventorydeficitservice->isReady()) {
+                    $this->jsonError('Adjustment sudah diposting, tetapi fondasi penyelesaian defisit belum siap. Periksa migration inventory.', 409);
+                    return;
+                }
+                $settlement = $this->inventorydeficitservice->settle([
+                    'stock_domain' => 'MATERIAL',
+                    'deficit_date' => $opnameDate,
+                    'location_scope' => 'DIVISION',
+                    'division_id' => $divisionId,
+                    'destination_type' => $destination,
+                    'item_id' => $snapshot['item_id'] ?? null,
+                    'material_id' => $snapshot['material_id'] ?? null,
+                    'content_uom_id' => $snapshot['content_uom_id'] ?? null,
+                    'profile_key' => $snapshot['profile_key'] ?? $identKey,
+                    'match_all_profiles' => true,
+                    'qty_available' => $physicalQty,
+                    'resolution_mode' => 'CLOSE_ONLY',
+                    'estimated_unit_cost' => (float)($snapshot['avg_cost_all_profiles'] ?? $snapshot['avg_cost_per_content'] ?? 0),
+                    'source_module' => 'INVENTORY_RECON',
+                    'source_table' => 'inventory_deficit_recon',
+                    'source_id' => (int)($payload['deficit_id'] ?? 0) ?: null,
+                    'notes' => 'Recon fisik mengonfirmasi stok bahan lintas profil pembelian.',
+                    'created_by' => (int)($this->current_user['id'] ?? 0) ?: null,
+                ]);
+            }
+            $message = (string)($globalAdjustment['message'] ?? 'Recon seluruh profil berhasil disimpan.');
+            if (!($settlement['ok'] ?? false)) {
+                $message .= ' Adjustment sudah terposting, tetapi penyelesaian defisit gagal: ' . (string)($settlement['message'] ?? 'periksa Defisit Stok.');
+            } elseif ((float)($settlement['settled_qty'] ?? 0) > 0.0001) {
+                $message .= ' Defisit ditutup: ' . number_format((float)$settlement['settled_qty'], 4, ',', '.') . ' ' . (string)($snapshot['profile_content_uom_code'] ?? '');
+            }
+            $this->jsonOk([
+                'adjustment_id' => (int)($globalAdjustment['adjustment_id'] ?? 0),
+                'settled_qty' => (float)($settlement['settled_qty'] ?? 0),
+                'system_qty_content' => (float)($snapshot['system_qty_content'] ?? 0),
+                'physical_qty_content' => $physicalQty,
+            ], $message);
+            return;
         }
 
         $profileValues = $this->material_recon_snapshot_profile_values($snapshot, $identKey);
@@ -1665,11 +1753,197 @@ class Inventory_division extends Purchase
         ];
     }
 
-    /**
-     * The browser may only post the exact profile that was re-read from the
-     * server. This matters most for deficit rows where similarly named items
-     * can otherwise be confused in a division.
-     */
+    private function current_material_all_profile_recon_snapshot(array $base, string $date, int $divisionId, string $destination): array
+    {
+        $materialId = (int)($base['material_id'] ?? 0);
+        $itemId = (int)($base['item_id'] ?? 0);
+        $contentUomId = (int)($base['content_uom_id'] ?? 0);
+        if (($materialId <= 0 && $itemId <= 0) || $contentUomId <= 0) {
+            return ['ok' => false, 'message' => 'Rekonsiliasi lintas profil membutuhkan master bahan dan UOM isi yang valid.'];
+        }
+
+        $monthKey = date('Y-m-01', strtotime($date));
+        $rowsQuery = $this->db->select('s.*')
+            ->from('inv_division_monthly_stock s')
+            ->where('s.month_key', $monthKey)
+            ->where('s.division_id', $divisionId)
+            ->where('s.destination_type', $destination)
+            ->where('s.content_uom_id', $contentUomId)
+            ->order_by('s.id', 'ASC');
+        if ($materialId > 0) $rowsQuery->where('s.material_id', $materialId);
+        else $rowsQuery->where('s.item_id', $itemId);
+        $rows = $rowsQuery->get()->result_array();
+
+        $profileRows = [];
+        $systemQty = 0.0;
+        $systemValue = 0.0;
+        foreach ($rows as $row) {
+            $key = trim((string)($row['profile_key'] ?? $row['identity_key'] ?? ''));
+            if ($key === '') continue;
+            $qty = round((float)($row['closing_qty_content'] ?? 0), 4);
+            $value = round((float)($row['total_value'] ?? 0), 2);
+            $row['profile_key'] = $key;
+            $row['profile_system_qty_content'] = $qty;
+            $row['profile_system_qty_buy'] = round((float)($row['closing_qty_buy'] ?? 0), 4);
+            $profileRows[$key] = $row;
+            $systemQty = round($systemQty + $qty, 4);
+            $systemValue = round($systemValue + $value, 2);
+        }
+
+        $targetProfile = trim((string)($base['profile_key'] ?? ''));
+        if ($targetProfile !== '' && !isset($profileRows[$targetProfile])) {
+            $base['profile_system_qty_content'] = 0.0;
+            $base['profile_system_qty_buy'] = 0.0;
+            $profileRows[$targetProfile] = $base;
+        }
+
+        $lotQuery = $this->db->select('COALESCE(SUM(l.qty_balance),0) AS qty', false)
+            ->from('inv_material_fifo_lot l')
+            ->where('l.location_scope', 'DIVISION')
+            ->where('l.division_id', $divisionId)
+            ->where('l.destination_type', $destination)
+            ->where('l.content_uom_id', $contentUomId)
+            ->where('l.status', 'OPEN')
+            ->where('l.qty_balance >', 0);
+        if ($materialId > 0) $lotQuery->where('l.material_id', $materialId);
+        else $lotQuery->where('l.item_id', $itemId);
+        $lotQty = (float)(($lotQuery->get()->row_array())['qty'] ?? 0);
+
+        $base['exact_profile_system_qty_content'] = round((float)($base['system_qty_content'] ?? 0), 4);
+        $base['system_qty_content'] = $systemQty;
+        $base['avg_cost_all_profiles'] = $systemQty > 0.0001 ? round($systemValue / $systemQty, 6) : 0.0;
+        $base['system_total_value_all_profiles'] = $systemValue;
+        $base['active_lot_qty_all_profiles'] = round($lotQty, 4);
+        $base['profile_stock_rows'] = array_values($profileRows);
+        return $base;
+    }
+
+    private function post_material_all_profile_recon_adjustment(
+        array $snapshot,
+        string $date,
+        int $divisionId,
+        string $destination,
+        float $physicalQty,
+        string $notes,
+        int $userId
+    ): array {
+        $systemQty = round((float)($snapshot['system_qty_content'] ?? 0), 4);
+        $delta = round($physicalQty - $systemQty, 4);
+        if (abs($delta) <= 0.0001) {
+            return ['ok' => true, 'adjustment_id' => 0, 'message' => 'Saldo seluruh profil sudah sama dengan stok fisik.'];
+        }
+
+        $profiles = (array)($snapshot['profile_stock_rows'] ?? []);
+        if (empty($profiles)) return ['ok' => false, 'message' => 'Saldo profil bahan tidak ditemukan; adjustment dibatalkan.'];
+        $targetKey = trim((string)($snapshot['profile_key'] ?? ''));
+        $lines = [];
+        $auditRows = [];
+
+        if ($delta > 0) {
+            $target = null;
+            foreach ($profiles as $row) {
+                if (trim((string)($row['profile_key'] ?? '')) === $targetKey) { $target = $row; break; }
+            }
+            if (!$target) return ['ok' => false, 'message' => 'Profil referensi defisit tidak ditemukan untuk menambah saldo hasil recon.'];
+            $profile = $this->material_recon_snapshot_profile_values($target, $targetKey);
+            $profileQty = round((float)($target['profile_system_qty_content'] ?? 0), 4);
+            $unitCost = (float)($target['avg_cost_per_content'] ?? 0);
+            if ($unitCost <= 0.000001) $unitCost = (float)($snapshot['avg_cost_all_profiles'] ?? 0);
+            $lines[] = array_merge($profile, [
+                'input_mode' => 'DELTA',
+                'qty_adjustment_plus_content' => $delta,
+                'adjustment_plus_reason_code' => 'physical_count',
+                'unit_cost' => max(0, $unitCost),
+                'settle_open_deficit' => 0,
+                'system_qty_snapshot_content' => $profileQty,
+                'note' => 'Recon stok fisik lintas profil pembelian.',
+            ]);
+            $target['profile_system_qty_content'] = round($profileQty + $delta, 4);
+            $auditRows[] = [$target, $profileQty, round($profileQty + $delta, 4)];
+        } else {
+            usort($profiles, static function (array $a, array $b) use ($targetKey): int {
+                $aTarget = trim((string)($a['profile_key'] ?? '')) === $targetKey;
+                $bTarget = trim((string)($b['profile_key'] ?? '')) === $targetKey;
+                if ($aTarget !== $bTarget) return $aTarget ? -1 : 1;
+                return (float)($b['profile_system_qty_content'] ?? 0) <=> (float)($a['profile_system_qty_content'] ?? 0);
+            });
+            $remaining = abs($delta);
+            foreach ($profiles as $row) {
+                if ($remaining <= 0.0001) break;
+                $profileQty = round(max(0, (float)($row['profile_system_qty_content'] ?? 0)), 4);
+                $take = round(min($profileQty, $remaining), 4);
+                if ($take <= 0.0001) continue;
+                $profileKey = trim((string)($row['profile_key'] ?? ''));
+                $profile = $this->material_recon_snapshot_profile_values($row, $profileKey);
+                $lines[] = array_merge($profile, [
+                    'input_mode' => 'PHYSICAL_COUNT',
+                    'qty_variance_content' => $take,
+                    'variance_reason_code' => 'system_mismatch',
+                    'settle_open_deficit' => 0,
+                    'system_qty_snapshot_content' => $profileQty,
+                    'physical_qty_snapshot_content' => round($profileQty - $take, 4),
+                    'note' => 'Recon stok fisik lintas profil pembelian.',
+                ]);
+                $auditRows[] = [$row, $profileQty, round($profileQty - $take, 4)];
+                $remaining = round($remaining - $take, 4);
+            }
+            if ($remaining > 0.0001) {
+                return ['ok' => false, 'message' => 'Stok sistem total berubah atau tidak cukup untuk koreksi minus. Muat ulang data lalu periksa saldo tiap profil.'];
+            }
+        }
+
+        $saved = $this->Purchase_model->save_stock_adjustment([
+            'adjustment_date' => $date,
+            'stock_scope' => 'DIVISION',
+            'division_id' => $divisionId,
+            'destination_type' => $destination,
+            'notes' => 'Recon fisik semua profil bahan ' . (string)($snapshot['profile_name'] ?? '') . ($notes !== '' ? ': ' . $notes : ''),
+        ], $lines, $userId);
+        if (!($saved['ok'] ?? false)) return $saved;
+        $adjustmentId = (int)($saved['id'] ?? 0);
+        $posted = $this->Purchase_model->post_stock_adjustment($adjustmentId, $userId);
+        if (!($posted['ok'] ?? false)) return $posted;
+
+        if ($this->db->table_exists('inv_division_stock_opname')) {
+            foreach ($auditRows as [$row, $before, $after]) {
+                $key = trim((string)($row['profile_key'] ?? $row['identity_key'] ?? ''));
+                if ($key === '') continue;
+                $profile = $this->material_recon_snapshot_profile_values($row, $key);
+                $audit = [
+                    'opname_date' => $date,
+                    'division_id' => $divisionId,
+                    'destination_type' => $destination,
+                    'item_id' => $profile['item_id'],
+                    'material_id' => $profile['material_id'],
+                    'buy_uom_id' => $profile['buy_uom_id'],
+                    'content_uom_id' => $profile['content_uom_id'],
+                    'profile_key' => $key,
+                    'identity_key' => $key,
+                    'profile_name' => $profile['profile_name'],
+                    'profile_content_per_buy' => $profile['profile_content_per_buy'],
+                    'profile_buy_uom_code' => $profile['profile_buy_uom_code'],
+                    'profile_content_uom_code' => $profile['profile_content_uom_code'],
+                    'system_qty_content' => $before,
+                    'physical_qty_content' => $after,
+                    'notes' => trim('Recon fisik global semua profil. Adjustment #' . $adjustmentId . ($notes !== '' ? ' | ' . $notes : '')),
+                    'adjustment_id' => $adjustmentId,
+                ];
+                $exists = $this->db->select('id')->from('inv_division_stock_opname')->where('opname_date', $date)
+                    ->where('division_id', $divisionId)->where('destination_type', $destination)->where('identity_key', $key)
+                    ->limit(1)->get()->row_array();
+                if (!empty($exists)) $this->db->where('id', (int)$exists['id'])->update('inv_division_stock_opname', $audit);
+                else $this->db->insert('inv_division_stock_opname', $audit + ['created_by' => $userId > 0 ? $userId : null]);
+            }
+        }
+
+        return [
+            'ok' => true,
+            'adjustment_id' => $adjustmentId,
+            'message' => 'Adjustment fisik lintas profil berhasil diposting.',
+        ];
+    }
+
+    /** The browser identity is still checked against the original deficit profile. */
     private function validate_material_recon_payload_identity(array $payload, array $snapshot): ?string
     {
         foreach (['item_id', 'material_id', 'buy_uom_id', 'content_uom_id'] as $field) {

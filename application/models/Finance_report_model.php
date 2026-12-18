@@ -2489,6 +2489,222 @@ class Finance_report_model extends CI_Model
         ];
     }
 
+    public function list_target_month_templates(): array
+    {
+        if (!$this->db->table_exists('fin_target_month_template')) return [];
+        return $this->db->query("SELECT t.*, COUNT(DISTINCT p.id) AS target_series_count,
+                COUNT(DISTINCT bl.rule_id) AS linked_rule_count,
+                GROUP_CONCAT(DISTINCT p.target_name ORDER BY p.target_scope,p.target_name SEPARATOR ' · ') AS target_names
+            FROM fin_target_month_template t
+            LEFT JOIN fin_target_month_template_plan p ON p.template_id=t.id
+            LEFT JOIN pay_bonus_target_template_link bl ON bl.template_id=t.id
+            GROUP BY t.id ORDER BY t.is_active DESC,t.updated_at DESC,t.id DESC")->result_array();
+    }
+
+    public function target_template_bonus_rule_options(): array
+    {
+        if (!$this->db->table_exists('pay_bonus_rule')) return [];
+        $this->db->select('r.id,r.rule_code,r.rule_name,r.division_id,r.linked_target_plan_id');
+        if ($this->db->field_exists('daily_target_plan_id', 'pay_bonus_rule')) $this->db->select('r.daily_target_plan_id');
+        else $this->db->select('NULL AS daily_target_plan_id', false);
+        return $this->db->from('pay_bonus_rule r')->where('r.is_active', 1)->order_by('r.rule_name')->get()->result_array();
+    }
+
+    public function save_target_month_template(array $payload, int $actorUserId = 0): array
+    {
+        foreach (['fin_target_month_template','fin_target_month_template_plan','fin_target_month_template_line','pay_bonus_target_template_link'] as $table) {
+            if (!$this->db->table_exists($table)) return ['ok'=>false,'message'=>'Fondasi template target belum terpasang. Jalankan migrasi target template terlebih dahulu.'];
+        }
+        $name = trim((string)($payload['template_name'] ?? ''));
+        $sourceMonth = trim((string)($payload['source_month'] ?? ''));
+        if ($name === '' || mb_strlen($name) > 160) return ['ok'=>false,'message'=>'Nama template wajib diisi (maksimal 160 karakter).'];
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', $sourceMonth)) return ['ok'=>false,'message'=>'Bulan acuan tidak valid.'];
+
+        $monthStart = $sourceMonth . '-01';
+        $monthEnd = date('Y-m-t', strtotime($monthStart));
+        $sourcePlans = $this->db->from('fin_target_plan')
+            ->where_in('target_scope', ['DAILY','MONTHLY'])
+            ->where('status !=', 'VOID')
+            ->where('date_start <=', $monthEnd)
+            ->where('date_end >=', $monthStart)
+            ->order_by('target_scope','ASC')->order_by('division_id','ASC')->order_by('target_name','ASC')->order_by('target_date','ASC')->get()->result_array();
+        if (!$sourcePlans) return ['ok'=>false,'message'=>'Tidak ada target harian/bulanan pada bulan acuan tersebut.'];
+
+        $this->db->trans_begin();
+        $this->db->insert('fin_target_month_template', [
+            'template_name'=>$name,'source_month'=>$sourceMonth,
+            'notes'=>trim((string)($payload['notes'] ?? '')) ?: null,
+            'created_by'=>$actorUserId > 0 ? $actorUserId : null,'is_active'=>1,
+        ]);
+        $templateId = (int)$this->db->insert_id();
+        if ($templateId <= 0) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>'Template gagal dibuat.'];
+        }
+
+        $sourceMap = [];
+        $copiedPlans = 0;
+        foreach ($sourcePlans as $plan) {
+            $sourcePlanId = (int)$plan['id'];
+            $scope = strtoupper((string)$plan['target_scope']);
+            $lines = $this->db->select('tl.*,mc.metric_unit,mc.metric_scope')
+                ->from('fin_target_plan_line tl')
+                ->join('fin_metric_catalog mc','mc.metric_code=tl.metric_code','left')
+                ->where('tl.target_plan_id',$sourcePlanId)->get()->result_array();
+            if (!$lines) continue;
+            $sourceDay = $scope === 'DAILY' ? (int)date('j', strtotime((string)($plan['target_date'] ?: $plan['date_start']))) : 0;
+            $this->db->insert('fin_target_month_template_plan', [
+                'template_id'=>$templateId,'source_plan_id'=>$sourcePlanId,'target_scope'=>$scope,'source_day'=>$sourceDay,
+                'target_name'=>(string)$plan['target_name'],'division_id'=>!empty($plan['division_id'])?(int)$plan['division_id']:null,
+                'company_account_id'=>!empty($plan['company_account_id'])?(int)$plan['company_account_id']:null,
+                'status'=>in_array(strtoupper((string)$plan['status']),['ACTIVE','LOCKED'],true)?strtoupper((string)$plan['status']):'DRAFT',
+                'bonus_gate_mode'=>in_array(strtoupper((string)$plan['bonus_gate_mode']),['NONE','ALL_REQUIRED','WEIGHTED_SCORE'],true)?strtoupper((string)$plan['bonus_gate_mode']):'WEIGHTED_SCORE',
+                'min_bonus_score'=>(float)$plan['min_bonus_score'],'bonus_pool_amount'=>(float)$plan['bonus_pool_amount'],
+                'bonus_percent_of_profit'=>(float)$plan['bonus_percent_of_profit'],'notes'=>$plan['notes'] ?? null,
+            ]);
+            $templatePlanId = (int)$this->db->insert_id();
+            if ($templatePlanId <= 0) continue;
+            $sourceMap[$sourcePlanId] = ['template_plan_id'=>$templatePlanId,'scope'=>$scope,'name'=>(string)$plan['target_name'],'division_id'=>(int)($plan['division_id'] ?? 0)];
+            foreach ($lines as $line) {
+                $this->db->insert('fin_target_month_template_line', [
+                    'template_plan_id'=>$templatePlanId,'metric_group'=>(string)$line['metric_group'],
+                    'metric_code'=>(string)$line['metric_code'],'metric_label'=>(string)$line['metric_label'],
+                    'metric_unit'=>$line['metric_unit'] ?? null,'metric_scope'=>(string)($line['metric_scope'] ?? 'COMPANY'),
+                    'comparator'=>(string)$line['comparator'],'target_value'=>(float)$line['target_value'],
+                    'minimum_value'=>$line['minimum_value'],'maximum_value'=>$line['maximum_value'],
+                    'warning_value'=>$line['warning_value'],'weight_percent'=>(float)$line['weight_percent'],
+                    'is_required'=>(int)$line['is_required'],'notes'=>$line['notes'] ?? null,
+                ]);
+            }
+            $copiedPlans++;
+        }
+        if ($copiedPlans <= 0) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>'Target bulan acuan belum memiliki indikator yang bisa disalin.'];
+        }
+
+        $linkedRules = 0;
+        $ruleIds = array_values(array_unique(array_filter(array_map('intval', (array)($payload['bonus_rule_ids'] ?? [])))));
+        if ($this->db->table_exists('pay_bonus_rule') && $sourceMap) {
+            $sourceIds = array_map('intval', array_keys($sourceMap));
+            $linkedRuleQuery = $this->db->select('id')->from('pay_bonus_rule')->where('is_active',1)->group_start()
+                ->where_in('linked_target_plan_id',$sourceIds);
+            if ($this->db->field_exists('daily_target_plan_id','pay_bonus_rule')) $linkedRuleQuery->or_where_in('daily_target_plan_id',$sourceIds);
+            $linkedRuleRows = $linkedRuleQuery->group_end()->get()->result_array();
+            $ruleIds = array_values(array_unique(array_merge($ruleIds,array_map('intval',array_column($linkedRuleRows,'id')))));
+        }
+        foreach ($ruleIds as $ruleId) {
+            if (!$this->db->table_exists('pay_bonus_rule')) break;
+            $rule = $this->db->select('id,linked_target_plan_id' . ($this->db->field_exists('daily_target_plan_id','pay_bonus_rule')?',daily_target_plan_id':'') . ',division_id',false)
+                ->from('pay_bonus_rule')->where('id',$ruleId)->where('is_active',1)->get()->row_array();
+            if (!$rule) continue;
+            $ruleSourceIds = [
+                'MONTHLY' => (int)($rule['linked_target_plan_id'] ?? 0),
+                'DAILY' => (int)($rule['daily_target_plan_id'] ?? 0),
+            ];
+            if ($ruleSourceIds['DAILY'] <= 0) {
+                $dailyChoices = [];
+                foreach ($sourceMap as $sourceId => $source) {
+                    if ($source['scope'] !== 'DAILY') continue;
+                    if ((int)($rule['division_id'] ?? 0) > 0 && $source['division_id'] > 0 && $source['division_id'] !== (int)$rule['division_id']) continue;
+                    $dailyChoices[$source['name'].'|'.$source['division_id']] ??= (int)$sourceId;
+                }
+                if (count($dailyChoices) === 1) $ruleSourceIds['DAILY'] = (int)reset($dailyChoices);
+            }
+            foreach (['MONTHLY'=>'linked_target_plan_id','DAILY'=>'daily_target_plan_id'] as $targetScope=>$field) {
+                $sourceId = (int)($ruleSourceIds[$targetScope] ?? 0);
+                if ($sourceId <= 0 || empty($sourceMap[$sourceId]) || $sourceMap[$sourceId]['scope'] !== $targetScope) continue;
+                $target = $sourceMap[$sourceId];
+                $this->db->insert('pay_bonus_target_template_link', [
+                    'rule_id'=>$ruleId,'template_id'=>$templateId,'target_scope'=>$targetScope,
+                    'target_name'=>$target['name'],'division_id'=>$target['division_id'] > 0 ? $target['division_id'] : null,
+                ]);
+                if ($this->db->affected_rows() > 0) $linkedRules++;
+            }
+        }
+        if ($this->db->trans_status() === false || $this->db->trans_commit() === false) {
+            $this->db->trans_rollback();
+            return ['ok'=>false,'message'=>'Penyimpanan template target gagal; transaksi dibatalkan.'];
+        }
+        return ['ok'=>true,'id'=>$templateId,'message'=>'Template tersimpan: '.$copiedPlans.' konfigurasi target disalin dari '.$sourceMonth.'. Sinkronisasi rule bonus: '.$linkedRules.' tautan.'];
+    }
+
+    public function generate_target_month_from_template(int $templateId, string $period, int $actorUserId = 0): array
+    {
+        if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/',$period) || !$this->db->table_exists('fin_target_month_template')) return ['ok'=>false,'message'=>'Bulan tujuan atau fondasi template tidak valid.'];
+        $template = $this->db->from('fin_target_month_template')->where('id',$templateId)->where('is_active',1)->get()->row_array();
+        if (!$template) return ['ok'=>false,'message'=>'Template tidak ditemukan atau tidak aktif.'];
+        $planRows = $this->db->from('fin_target_month_template_plan')->where('template_id',$templateId)->order_by('target_scope')->order_by('target_name')->order_by('source_day')->get()->result_array();
+        $lineRows = $this->db->from('fin_target_month_template_line')->where_in('template_plan_id',array_column($planRows,'id') ?: [0])->order_by('template_plan_id')->order_by('metric_group')->get()->result_array();
+        $linesByTemplatePlan = [];
+        foreach ($lineRows as $line) $linesByTemplatePlan[(int)$line['template_plan_id']][] = $line;
+        $monthlyRows = array_values(array_filter($planRows,static fn(array $r):bool=>$r['target_scope']==='MONTHLY'));
+        $dailyRows = array_values(array_filter($planRows,static fn(array $r):bool=>$r['target_scope']==='DAILY'));
+        if (!$monthlyRows || !$dailyRows) return ['ok'=>false,'message'=>'Template harus berisi target bulanan dan target harian agar sinkron bonus lengkap.'];
+
+        $monthStart = $period.'-01'; $monthEnd = date('Y-m-t',strtotime($monthStart)); $days=(int)date('t',strtotime($monthStart));
+        $dailyGroups=[];
+        foreach ($dailyRows as $row) {
+            $key=mb_strtolower(trim((string)$row['target_name']).'|'.(int)($row['division_id']??0).'|'.(int)($row['company_account_id']??0));
+            $dailyGroups[$key][]=$row;
+        }
+        $existingRows = $this->db->select('template_plan_id,target_date')->from('fin_target_plan')
+            ->where('template_id',$templateId)->where('template_period',$period)->get()->result_array();
+        $existingKeys = [];
+        foreach ($existingRows as $existing) {
+            $existingKeys[(int)$existing['template_plan_id'].'|'.(string)($existing['target_date'] ?? '')] = true;
+        }
+        $maxIdRow = $this->db->select('COALESCE(MAX(id),0) AS max_id',false)->from('fin_target_plan')->get()->row_array();
+        $nextCodeSequence = (int)($maxIdRow['max_id'] ?? 0) + 1;
+        $generated=0; $skipped=0; $this->db->trans_begin();
+        $insertPlan = function(array $templatePlan,string $scope,string $dateStart,string $dateEnd,?string $targetDate) use ($templateId,$period,$actorUserId,$linesByTemplatePlan,&$generated,&$skipped,&$existingKeys,&$nextCodeSequence): void {
+            $existingKey = (int)$templatePlan['id'].'|'.(string)($targetDate ?? '');
+            if (isset($existingKeys[$existingKey])) { $skipped++; return; }
+            $this->db->insert('fin_target_plan',[
+                'target_code'=>'FIN-TARGET-'.date('Ym',strtotime($dateStart)).'-'.str_pad((string)$nextCodeSequence++,4,'0',STR_PAD_LEFT),
+                'template_id'=>$templateId,'template_plan_id'=>(int)$templatePlan['id'],'template_period'=>$period,
+                'target_name'=>(string)$templatePlan['target_name'],'target_scope'=>$scope,'target_year'=>(int)substr($period,0,4),'target_month'=>(int)substr($period,5,2),
+                'target_date'=>$targetDate,'date_start'=>$dateStart,'date_end'=>$dateEnd,
+                'division_id'=>!empty($templatePlan['division_id'])?(int)$templatePlan['division_id']:null,
+                'company_account_id'=>!empty($templatePlan['company_account_id'])?(int)$templatePlan['company_account_id']:null,
+                'status'=>(string)$templatePlan['status'],'bonus_gate_mode'=>(string)$templatePlan['bonus_gate_mode'],
+                'min_bonus_score'=>(float)$templatePlan['min_bonus_score'],'bonus_pool_amount'=>(float)$templatePlan['bonus_pool_amount'],
+                'bonus_percent_of_profit'=>(float)$templatePlan['bonus_percent_of_profit'],'notes'=>$templatePlan['notes'] ?? null,
+                'created_by'=>$actorUserId>0?$actorUserId:null,'created_at'=>date('Y-m-d H:i:s'),
+            ]);
+            if ($this->db->affected_rows() <= 0) return;
+            $planId=(int)$this->db->insert_id();
+            foreach (($linesByTemplatePlan[(int)$templatePlan['id']] ?? []) as $line) {
+                $this->db->insert('fin_target_plan_line',[
+                    'target_plan_id'=>$planId,'metric_group'=>$line['metric_group'],'metric_code'=>$line['metric_code'],'metric_label'=>$line['metric_label'],
+                    'comparator'=>$line['comparator'],'target_value'=>$line['target_value'],'minimum_value'=>$line['minimum_value'],'maximum_value'=>$line['maximum_value'],
+                    'warning_value'=>$line['warning_value'],'weight_percent'=>$line['weight_percent'],'is_required'=>$line['is_required'],'notes'=>$line['notes'],
+                    'created_at'=>date('Y-m-d H:i:s'),
+                ]);
+            }
+            $existingKeys[$existingKey] = true;
+            $generated++;
+        };
+
+        foreach ($monthlyRows as $row) $insertPlan($row,'MONTHLY',$monthStart,$monthEnd,null);
+        foreach ($dailyGroups as $group) {
+            usort($group,static fn(array $a,array $b):int=>((int)$a['source_day']<=0?99:(int)$a['source_day'])<=>((int)$b['source_day']<=0?99:(int)$b['source_day']));
+            for ($day=1;$day<=$days;$day++) {
+                $source=$group[0]; $bestDistance=PHP_INT_MAX;
+                foreach ($group as $candidate) {
+                    $candidateDay=max(1,(int)$candidate['source_day']); $distance=abs($candidateDay-$day);
+                    if ($distance<$bestDistance || ($distance===$bestDistance && $candidateDay<=(int)$source['source_day'])) { $source=$candidate; $bestDistance=$distance; }
+                }
+                $targetDate=$period.'-'.str_pad((string)$day,2,'0',STR_PAD_LEFT);
+                $insertPlan($source,'DAILY',$targetDate,$targetDate,$targetDate);
+            }
+        }
+        if ($this->db->trans_status()===false || $this->db->trans_commit()===false) {
+            $this->db->trans_rollback(); return ['ok'=>false,'message'=>'Generate target gagal. Semua perubahan dibatalkan.'];
+        }
+        return ['ok'=>true,'generated'=>$generated,'skipped'=>$skipped,'message'=>'Target '.$period.' selesai: '.$generated.' target dibuat ('.$days.' hari harian), '.$skipped.' sudah tersedia dan tidak ditimpa.'];
+    }
+
     private function build_target_plan_insert_row(array $payload, string $targetName, string $scope, string $dateStart, string $dateEnd, int $actorUserId = 0): array
     {
         $targetYear = (int)date('Y', strtotime($dateStart));

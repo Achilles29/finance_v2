@@ -13,6 +13,7 @@ $isActiveCalendarMonth = $month === date('Y-m-01');
 $query = [
     'month' => substr($month, 0, 7),
     'stock_domain' => (string)($filters['stock_domain'] ?? ''),
+    'location_scope' => (string)($filters['location_scope'] ?? ''),
     'division_id' => (int)($filters['division_id'] ?? 0) ?: '',
     'q' => (string)($filters['q'] ?? ''),
     'per_page' => (int)($pg['per_page'] ?? 50),
@@ -123,6 +124,7 @@ $valueReconcileUrl = static function (array $row) use ($month): string {
     <div class="wide"><label>Cari barang, profil, atau divisi</label><input class="form-control form-control-sm" name="q" value="<?php echo html_escape((string)($filters['q'] ?? '')); ?>" placeholder="Contoh: NORI, BAR, atau kode profil"></div>
     <div><label>Bulan aktif</label><input class="form-control form-control-sm" type="month" name="month" value="<?php echo html_escape(substr($month, 0, 7)); ?>"></div>
     <div><label>Jenis stok</label><select class="form-select form-select-sm" name="stock_domain"><option value="">Semua</option><option value="MATERIAL" <?php echo (($filters['stock_domain'] ?? '') === 'MATERIAL') ? 'selected' : ''; ?>>Bahan baku</option><option value="COMPONENT" <?php echo (($filters['stock_domain'] ?? '') === 'COMPONENT') ? 'selected' : ''; ?>>Component</option></select></div>
+    <div><label>Lokasi stok</label><select class="form-select form-select-sm" name="location_scope"><option value="">Semua lokasi</option><option value="DIVISION" <?php echo (($filters['location_scope'] ?? '') === 'DIVISION') ? 'selected' : ''; ?>>Divisi</option><option value="WAREHOUSE" <?php echo (($filters['location_scope'] ?? '') === 'WAREHOUSE') ? 'selected' : ''; ?>>Gudang</option><option value="COMPONENT" <?php echo (($filters['location_scope'] ?? '') === 'COMPONENT') ? 'selected' : ''; ?>>Component</option></select></div>
     <div><label>Divisi</label><select class="form-select form-select-sm" name="division_id"><option value="0">Semua divisi / gudang</option><?php foreach($divisions as $division): ?><option value="<?php echo (int)($division['id'] ?? 0); ?>" <?php echo ((int)($filters['division_id'] ?? 0) === (int)($division['id'] ?? 0)) ? 'selected' : ''; ?>><?php echo html_escape((string)($division['name'] ?? $division['code'] ?? '-')); ?></option><?php endforeach; ?></select></div>
     <div><label>Baris</label><select class="form-select form-select-sm" name="per_page"><?php foreach([25,50,100] as $per): ?><option value="<?php echo $per; ?>" <?php echo ((int)($pg['per_page'] ?? 50) === $per) ? 'selected' : ''; ?>><?php echo $per; ?></option><?php endforeach; ?></select></div>
     <div class="d-flex gap-2"><button class="btn btn-danger btn-sm px-3" type="submit">Terapkan</button><a class="btn btn-outline-secondary btn-sm" href="<?php echo $baseUrl; ?>">Reset</a></div>

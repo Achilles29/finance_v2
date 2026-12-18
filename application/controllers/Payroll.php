@@ -561,6 +561,9 @@ class Payroll extends MY_Controller
             show_404();
         }
         $this->require_permission('payroll.cash_advance.index', 'create');
+        if (strtoupper(trim((string)$this->input->post('status', true))) === 'VOID') {
+            $this->require_permission('payroll.cash_advance.index', 'delete');
+        }
         $result = $this->Payroll_model->save_cash_advance([
             'employee_id' => (int)$this->input->post('employee_id', true),
             'request_date' => trim((string)$this->input->post('request_date', true)),
@@ -581,6 +584,9 @@ class Payroll extends MY_Controller
             show_404();
         }
         $this->require_permission('payroll.cash_advance.index', 'edit');
+        if (strtoupper(trim((string)$this->input->post('status', true))) === 'VOID') {
+            $this->require_permission('payroll.cash_advance.index', 'delete');
+        }
         $result = $this->Payroll_model->save_cash_advance([
             'id' => $id,
             'employee_id' => (int)$this->input->post('employee_id', true),
@@ -593,7 +599,7 @@ class Payroll extends MY_Controller
             'notes' => trim((string)$this->input->post('notes', true)),
         ], (int)($this->current_user['id'] ?? 0));
         $this->session->set_flashdata(!empty($result['ok']) ? 'success' : 'error', (string)($result['message'] ?? 'Gagal update kasbon.'));
-        redirect('payroll/cash-advances');
+        redirect(!empty($result['ok']) ? 'payroll/cash-advances' : 'payroll/cash-advances?tab=transaction&edit_id=' . $id);
     }
 
     public function cash_advance_pay_installment(int $id)

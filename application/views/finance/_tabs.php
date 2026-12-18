@@ -14,6 +14,7 @@ $workspace_tabs = [
   ['label' => 'Brankas Harian', 'url' => site_url('finance-reports/cash-vault-daily'), 'active' => $active === 'cash-vault'],
   ['label' => 'Rekonsiliasi Kas', 'url' => site_url('finance-reports/cash-reconciliation'), 'active' => $active === 'cash-reconciliation'],
   ['label' => 'Rekon Pendapatan', 'url' => site_url('finance-reports/revenue-reconciliation'), 'active' => $active === 'revenue-reconciliation'],
+  ... ((!empty($user_perms['finance.mutation_reconciliation.index']['can_view']) || !empty($current_user['is_superadmin'])) ? [['label' => 'Rekon Mutasi', 'url' => site_url('finance-reports/mutation-reconciliation'), 'active' => $active === 'mutation-reconciliation']] : []),
   ['label' => 'Tutup Periode', 'url' => site_url('finance-reports/period-close'), 'active' => $active === 'period-close'],
   ['label' => 'Target Keuangan', 'url' => site_url('finance-reports/targets'), 'active' => $active === 'target-plan'],
 ];

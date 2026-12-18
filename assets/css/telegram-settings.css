@@ -1,0 +1,35 @@
+.tg-settings { --tg-accent: #791e32; --tg-ink: #342c30; min-width: 0; color: var(--tg-ink); }
+.tg-settings-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem; }
+.tg-settings-header h4 { margin: .25rem 0; font-weight: 700; color: var(--tg-ink); }
+.tg-settings-header p { margin: 0; font-size: .875rem; color: #635a60; }
+.tg-settings-eyebrow { color: var(--tg-accent); font-size: .7rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.tg-settings-summary { display: grid; grid-template-columns: 1.6fr repeat(3, 1fr); gap: 1px; background: #e5dce0; border: 1px solid #e5dce0; border-radius: .75rem; overflow: hidden; }
+.tg-settings-summary > div { min-width: 0; background: linear-gradient(125deg, #fff, #faf5f6); padding: .85rem 1rem; }
+.tg-settings-summary > div > span { display: block; margin-bottom: .25rem; font-size: .75rem; color: #62575e; }
+.tg-settings-summary strong { font-size: .9rem; }
+.tg-settings-shell { min-width: 0; }
+.tg-settings .tab-pane { transition: none; }
+.tg-settings .text-muted { color: #675c62 !important; }
+.tg-settings-tabs { flex-wrap: nowrap; overflow-x: auto; gap: .25rem; padding: .5rem .75rem 0; border-bottom: 1px solid #e5dce0; }
+.tg-settings-tabs .nav-item { flex: 0 0 auto; }
+.tg-settings-tabs .nav-link { white-space: nowrap; color: #5b4d54; font-weight: 600; padding: .85rem 1rem; border: 0; border-bottom: 3px solid transparent; border-radius: .4rem .4rem 0 0; }
+.tg-settings-tabs .nav-link:hover { background: #faf1f3; color: var(--tg-accent); }
+.tg-settings-tabs .nav-link.active { color: var(--tg-accent); background: #f7edf0; border-bottom-color: var(--tg-accent); }
+.tg-settings-tabs .nav-link:focus-visible { outline: 2px solid var(--tg-accent); outline-offset: -3px; }
+.tg-settings .tab-pane > .card:last-child { margin-bottom: 0 !important; }
+.tg-settings .card-header { color: var(--tg-ink); }
+.tg-settings-shortcuts { display: grid; gap: .5rem; }
+.tg-settings-shortcuts a { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .6rem .75rem; border: 1px solid #e7dce0; border-radius: .4rem; color: var(--tg-accent); text-decoration: none; }
+.tg-settings-shortcuts a:hover { background: #faf1f3; }
+.tg-settings-target { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .65rem; padding: .85rem; border: 1px solid #e7dce0; border-radius: .5rem; overflow-wrap: anywhere; }
+.tg-settings-admin { max-width: 920px; }
+.tg-settings-admin pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tg-settings #module-notifications { margin-bottom: 0 !important; box-shadow: none !important; }
+@media (max-width: 767.98px) {
+  .tg-settings-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tg-settings-summary > div { padding: .75rem; }
+  .tg-settings-shell > .card-body { padding: .85rem; }
+  .tg-settings-tabs { padding-left: .25rem; padding-right: .25rem; }
+  .tg-settings-tabs .nav-link { padding: .75rem; font-size: .85rem; }
+  .tg-settings .card-body { min-width: 0; }
+}

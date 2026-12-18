@@ -271,8 +271,8 @@ function normalizeIncomingCommand(text) {
   if (!raw) return '';
   const normalized = raw.replace(/^[!\/.#]+/, '').trim().replace(/\s+/g, ' ').toLowerCase();
   const first = normalized.split(' ')[0] || '';
-  const known = ['menu', 'help', 'bantuan', 'laporan', 'omzet', 'belanja', 'adjustment', 'penyesuaian', 'pengajuan', 'po', 'sr', 'keuangan', 'saldo', 'rekening', 'kas', 'mutasi', 'hutang', 'stok', 'stock', 'pos', 'refund', 'void', 'top', 'absen', 'batch', 'queue', 'estimasi'];
-  const hasReportKeyword = /(omzet|belanja|purchase|adjustment|penyesuaian|pengajuan|keuangan|estimasi|financial\s+estimation|saldo|rekening|mutasi|hutang|belum\s+bayar|belum\s+paid|stok\s+kritis|stock\s+minus|stok\s+minus|stock\s+missmatch|stok\s+missmatch|stock\s+mismatch|stok\s+mismatch|pos\s+pending|queue\s+pos|pos\s+queue|refund\s+hari\s+ini|void\s+hari\s+ini|top\s+produk|produk\s+terbanyak|absen\s+bolong|pengajuan\s+absen\s+pending|absen\s+pending|batch\s+gagal|\bkas\b|\bpo\s*\/?\s*sr\b|\bpo\b|\bsr\b)/.test(normalized);
+  const known = ['menu', 'help', 'bantuan', 'laporan', 'omzet', 'belanja', 'adjustment', 'penyesuaian', 'penyusutan', 'pengajuan', 'po', 'sr', 'keuangan', 'saldo', 'rekening', 'kas', 'mutasi', 'hutang', 'stok', 'stock', 'pos', 'refund', 'void', 'top', 'absen', 'batch', 'produksi', 'queue', 'estimasi', 'hpp', 'harga'];
+  const hasReportKeyword = /(omzet|belanja|purchase|hpp\s+naik|harga\s+naik|kenaikan\s+(hpp|harga)|adjustment|penyesuaian|pengajuan|keuangan|estimasi|financial\s+estimation|saldo|rekening|mutasi|hutang|belum\s+bayar|belum\s+paid|stok\s+kritis|stock\s+minus|stok\s+minus|stock\s+missmatch|stok\s+missmatch|stock\s+mismatch|stok\s+mismatch|pos\s+pending|queue\s+pos|pos\s+queue|refund\s+hari\s+ini|void\s+hari\s+ini|top\s+produk|produk\s+terbanyak|produk\s+(kosong|habis|out)|jadwal\s+shift|shift\s+hari\s+ini|produksi(\s+hari\s+ini|\s+component)?|batch\s+produksi|notif(?:ikasi)?\s+[a-z0-9_ -]+|absen\s+bolong|pengajuan\s+absen\s+pending|absen\s+pending|batch\s+gagal|\bkas\b|\bpo\s*\/?\s*sr\b|\bpo\b|\bsr\b)/.test(normalized);
   if (/^[!\/.#]/.test(raw) || known.includes(first) || normalized.startsWith('po sr') || hasReportKeyword) {
     return normalized;
   }
@@ -302,10 +302,16 @@ async function buildGroupCommandReply(groupJid, command, context = null) {
       throw new Error(`Callback command grup Finance gagal (HTTP ${resp.status}). Periksa FINANCE_COMMAND_URL dan credential callback.`);
     }
     const data = await resp.json().catch(() => null);
+    if (data && data.ignore === true) return '';
     if (!data || typeof data.ok !== 'boolean') {
       throw new Error('Respons callback command grup Finance bukan JSON yang valid.');
     }
     if (!data.ok) return '';
+    if (Array.isArray(data.messages)) {
+      const messages = data.messages.filter((message) => typeof message === 'string' && message.trim()).map((message) => message.trim());
+      if (!messages.length) throw new Error('Respons callback command Finance tidak berisi pesan balasan.');
+      return messages;
+    }
     if (typeof data.message !== 'string' || !data.message.trim()) {
       throw new Error('Respons callback command grup Finance tidak berisi pesan balasan.');
     }
@@ -720,14 +726,18 @@ async function start() {
           try {
             context = await mutationContext(sock, msg, type);
           } catch (err) {
-            await sendMessageWithTimeout(remoteJid, { text: 'Status admin grup belum dapat diverifikasi. Mutasi belum diproses; coba lagi nanti.' }, 15000);
+            console.warn('Status admin grup belum dapat diverifikasi; command diabaikan.');
             continue;
           }
           if (!context) continue;
         }
         const reply = await buildGroupCommandReply(remoteJid, rawCommand, context);
-        if (!reply) continue;
-        await sendMessageWithTimeout(remoteJid, { text: reply }, 15000);
+        const replies = Array.isArray(reply) ? reply : [reply];
+        for (let index = 0; index < replies.length; index += 1) {
+          if (!replies[index]) continue;
+          if (index > 0) await new Promise((resolve) => setTimeout(resolve, 700));
+          await sendMessageWithTimeout(remoteJid, { text: replies[index] }, 15000);
+        }
       }
     } catch (err) {
       console.warn('⚠️  Gagal memproses command grup:', err?.message || err);

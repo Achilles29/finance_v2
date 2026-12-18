@@ -125,6 +125,70 @@ class Landing_page_model extends CI_Model
         return $new;
     }
 
+    public function get_roastery_products(): array
+    {
+        if (!$this->db->table_exists('lp_roastery_product_category')) return [];
+        $hasWeights = $this->db->table_exists('lp_roastery_shipping_product');
+        $weightSelect = $hasWeights ? 'sp.weight_grams' : 'NULL';
+        $weightJoin = $hasWeights ? 'LEFT JOIN lp_roastery_shipping_product sp ON sp.product_id = p.id' : '';
+        return $this->db->query("SELECT p.id, p.product_code, p.product_name, p.photo_path, p.selling_price,
+                p.is_active, p.show_landing, c.name AS product_category, {$weightSelect} AS weight_grams,
+                GROUP_CONCAT(rc.category_code ORDER BY rc.category_code SEPARATOR ',') AS shop_categories
+            FROM mst_product p
+            INNER JOIN mst_product_division d ON d.id = p.product_division_id AND d.code = 'ROASTERY'
+            LEFT JOIN mst_product_category c ON c.id = p.product_category_id
+            LEFT JOIN lp_roastery_product_category rc ON rc.product_id = p.id
+            {$weightJoin}
+            GROUP BY p.id, p.product_code, p.product_name, p.photo_path, p.selling_price,
+                     p.is_active, p.show_landing, c.name, {$weightSelect}
+            ORDER BY p.is_active DESC, p.product_name ASC")->result_array();
+    }
+
+    public function get_roastery_orders(): array
+    {
+        if (!$this->db->table_exists('shop_roastery_order') || !$this->db->table_exists('shop_roastery_order_item')) return [];
+        $orders = $this->db->select('id,order_no,recipient_name,recipient_phone,fulfillment,address,latitude,longitude,destination_label,courier_name,courier_service,tracking_number,subtotal,shipping_fee,total_amount,payment_status,fulfillment_status,stock_posted_at,created_at')
+            ->order_by('id', 'DESC')->limit(100)->get('shop_roastery_order')->result_array();
+        if (!$orders) return [];
+        $ids = array_column($orders, 'id');
+        $items = $this->db->where_in('order_id', $ids)->order_by('id', 'ASC')->get('shop_roastery_order_item')->result_array();
+        $byOrder = [];
+        foreach ($items as $item) $byOrder[(int)$item['order_id']][] = $item;
+        foreach ($orders as &$order) $order['items'] = $byOrder[(int)$order['id']] ?? [];
+        return $orders;
+    }
+
+    public function find_roastery_product(int $id): ?array
+    {
+        $row = $this->db->select('p.id')->from('mst_product p')
+            ->join('mst_product_division d', 'd.id = p.product_division_id')
+            ->where('p.id', $id)->where('d.code', 'ROASTERY')->get()->row_array();
+        return $row ?: null;
+    }
+
+    public function save_roastery_categories(int $productId, array $categories, ?int $weightGrams = null): bool
+    {
+        return $this->save_roastery_products([['id' => $productId, 'categories' => $categories, 'weight_grams' => $weightGrams]]);
+    }
+
+    public function save_roastery_products(array $products): bool
+    {
+        $hasWeights = $this->db->table_exists('lp_roastery_shipping_product');
+        $this->db->trans_start();
+        foreach ($products as $product) {
+            $productId = (int)$product['id'];
+            $this->db->where('product_id', $productId)->delete('lp_roastery_product_category');
+            foreach ($product['categories'] as $category) {
+                $this->db->insert('lp_roastery_product_category', ['product_id' => $productId, 'category_code' => $category]);
+            }
+            if (!$hasWeights) continue;
+            $this->db->where('product_id', $productId)->delete('lp_roastery_shipping_product');
+            if ($product['weight_grams'] !== null) $this->db->insert('lp_roastery_shipping_product', ['product_id' => $productId, 'weight_grams' => $product['weight_grams']]);
+        }
+        $this->db->trans_complete();
+        return $this->db->trans_status();
+    }
+
     // ── GALLERY ───────────────────────────────────────────────────────
 
     public function get_gallery(bool $all = false): array

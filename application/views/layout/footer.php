@@ -56,7 +56,7 @@ window.FINANCE_GLOBAL_NOTIFIER_CONFIG = <?= json_encode($globalNotifierConfig, J
 window.FINANCE_SIDEBAR_FAVORITE_CSRF = <?= json_encode((string)($sidebar_favorite_csrf_token ?? ''), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 </script>
 <!-- Finance App JS -->
-<script src="<?= base_url('assets/js/app.js?v=20260925inventory-matrix-sheet-diagnostics-2') ?>"></script>
+<script src="<?= base_url('assets/js/app.js?v=20261022-confirm-submit-fix-1') ?>"></script>
 <?php
 $inboxUser = is_array($current_user ?? null) ? $current_user : [];
 if (!empty($inboxUser['is_superadmin'])):

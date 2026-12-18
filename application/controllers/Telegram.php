@@ -63,10 +63,9 @@ class Telegram extends MY_Controller
         $chatId = trim((string)$this->input->post('chat_id', true));
         $targetType = strtoupper(trim((string)$this->input->post('target_type', true)));
         $title = trim((string)$this->input->post('title', true));
-        if (preg_match('/^-[0-9]{5,19}$/D', $chatId) !== 1
-            || !in_array($targetType, ['GROUP', 'SUPERGROUP', 'CHANNEL'], true)
+        if (!TelegramBotClient::valid_target_id($chatId, $targetType)
             || $title === '' || mb_strlen($title, 'UTF-8') > 150) {
-            $this->session->set_flashdata('error', 'Target harus berupa group/channel internal dengan Chat ID negatif dan nama yang valid.');
+            $this->session->set_flashdata('error', 'Isi tipe dan Chat ID yang sesuai: negatif untuk grup/channel, positif untuk akun pribadi tepercaya.');
             redirect('telegram' . ($id > 0 ? '?edit=' . $id : ''));
             return;
         }
@@ -76,6 +75,7 @@ class Telegram extends MY_Controller
             'target_type' => $targetType,
             'title' => $title,
             'is_active' => (int)$this->input->post('is_active', true) === 1,
+            'allow_commands' => (int)$this->input->post('allow_commands', true) === 1,
         ], $id, $this->actor_id());
         $this->session->set_flashdata($ok ? 'success' : 'error', $ok ? 'Target Telegram tersimpan.' : 'Target Telegram gagal disimpan. Pastikan Chat ID belum terdaftar.');
         redirect('telegram');
@@ -266,7 +266,10 @@ class Telegram extends MY_Controller
         $this->require_permission(self::PAGE_SETTINGS, 'create');
         $this->require_schema();
         if (!$this->require_post_csrf('target_discovery')) return;
-        $result = $this->telegram_client->discover_targets();
+        $hook = $this->telegram_client->get_webhook_info();
+        $result = !empty($hook['ok']) && !empty($hook['webhook']['url_matches_configured'])
+            ? ['ok'=>true,'targets'=>$this->Telegram_model->observed_chats()]
+            : $this->telegram_client->discover_targets();
         if (empty($result['ok'])) {
             $this->session->unset_userdata(self::DISCOVERY_SESSION_KEY);
             $this->session->set_flashdata('error', (string)($result['error'] ?? 'Discovery target Telegram gagal.'));
@@ -314,9 +317,8 @@ class Telegram extends MY_Controller
         $this->require_schema();
         if (!$this->require_post_csrf('webhook_install')) return;
         if (!$this->telegram_client->is_configured() || !$this->telegram_client->is_secret_configured()
-            || $this->telegram_client->configured_webhook_url() === '' || !$this->Telegram_model->is_enabled()
-            || $this->Telegram_model->active_target_count() < 1) {
-            $this->session->set_flashdata('error', 'Webhook memerlukan konfigurasi valid, master switch ON, dan minimal satu target aktif.');
+            || $this->telegram_client->configured_webhook_url() === '') {
+            $this->session->set_flashdata('error', 'Webhook memerlukan konfigurasi server valid. Bot boleh tetap OFF selama penemuan target.');
             redirect('telegram/settings');
             return;
         }
@@ -411,8 +413,10 @@ class Telegram extends MY_Controller
     private function process_queue_batch(int $limit): int
     {
         $processed = 0;
+        $started = microtime(true);
         for ($i = 0; $i < $limit; $i++) {
-            $queue = $this->Telegram_model->claim_queue(120);
+            if (microtime(true) - $started > 35) break;
+            $queue = $this->Telegram_model->claim_queue(600);
             if (!$queue) {
                 break;
             }
@@ -434,17 +438,32 @@ class Telegram extends MY_Controller
 
     private function deliver_claimed_queue(array $queue): string
     {
+        $liveTarget = $this->Telegram_model->target((int)$queue['target_id']);
+        if (!$liveTarget || empty($liveTarget['is_active'])
+            || (($queue['report_type'] ?? '') === 'COMMAND' && empty($liveTarget['allow_commands']))) {
+            $result=['status'=>'FAILED','ok'=>false,'error'=>'Target atau izin command dinonaktifkan.','http_code'=>0];
+            $this->Telegram_model->finalize_queue($queue,$result,'');
+            return 'FAILED';
+        }
         $message = trim((string)($queue['message_text'] ?? ''));
         if ($message === '') {
-            $message = $this->telegram_report->build(
-                (string)($queue['report_type'] ?? ''),
-                (string)($queue['report_date'] ?? date('Y-m-d'))
-            );
+            try {
+                $message = ($queue['report_type'] ?? '') === 'COMMAND'
+                    ? $this->telegram_report->command_report((string)$queue['command_text'],(string)$queue['report_date'],(string)$queue['chat_id'])
+                    : $this->telegram_report->build((string)($queue['report_type'] ?? ''),(string)($queue['report_date'] ?? date('Y-m-d')));
+            } catch (Throwable $error) {
+                log_message('error','Telegram report builder failed for queue ' . (int)$queue['id'] . ': ' . get_class($error));
+                $this->Telegram_model->finalize_queue($queue,['status'=>'FAILED','ok'=>false,'http_code'=>0,'error'=>'Laporan belum dapat dibentuk. Periksa log aplikasi.'],'');
+                return 'FAILED';
+            }
         }
+        $message = preg_replace('~https?://(?:localhost|127\.0\.0\.1)(?=/)~','https://core.namuacoffee.com',$message);
         if (empty($queue['target_active'])) {
             $result = ['status' => 'FAILED', 'ok' => false, 'http_code' => 0, 'message_id' => null, 'error' => 'Target Telegram sudah tidak aktif.'];
         } else {
-            $result = $this->telegram_client->send_message((string)$queue['chat_id'], $message);
+            $result = $this->telegram_client->send_message((string)$queue['chat_id'], $message,
+                isset($queue['reply_message_id'])?(int)$queue['reply_message_id']:null,
+                isset($queue['message_thread_id'])?(int)$queue['message_thread_id']:null);
         }
         $this->Telegram_model->finalize_queue($queue, $result, $message);
         return (string)$result['status'];
@@ -453,7 +472,7 @@ class Telegram extends MY_Controller
     private function require_schema(): void
     {
         if (!$this->Telegram_model->ready()) {
-            show_error('Migration Telegram 2026-09-05a belum diterapkan.', 503, 'Telegram Belum Siap');
+            show_error('Migration Telegram foundation atau 2026-11-01a belum diterapkan.', 503, 'Telegram Belum Siap');
         }
     }
 

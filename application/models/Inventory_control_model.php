@@ -181,6 +181,14 @@ class Inventory_control_model extends CI_Model
         $header = $this->enrich_deficit_live_snapshot(
             $this->enrich_deficit_profile_metadata([$header])
         )[0] ?? $header;
+        if (strtoupper((string)($header['stock_domain'] ?? '')) === 'MATERIAL') {
+            $globalSnapshot = $this->get_material_all_profile_stock_snapshot($header);
+            $header['recon_system_qty'] = round((float)($globalSnapshot['system_qty'] ?? 0), 4);
+            $header['recon_system_total_value'] = round((float)($globalSnapshot['system_total_value'] ?? 0), 2);
+            $header['recon_system_avg_cost'] = round((float)($globalSnapshot['system_avg_cost'] ?? 0), 6);
+            $header['recon_active_lot_qty'] = round((float)($globalSnapshot['active_lot_qty'] ?? 0), 4);
+            $header['recon_profile_count'] = (int)($globalSnapshot['profile_count'] ?? 0);
+        }
 
         $eventsQuery = $this->deficit_query_base()
             ->select('d.*')
@@ -777,11 +785,13 @@ class Inventory_control_model extends CI_Model
      * Lightweight aggregate used by the period page and dashboard. The full
      * row-level list stays in the operator workspace, not in POS requests.
      */
-    public function inventory_health_summary(string $periodMonth): array
+    public function inventory_health_summary(string $periodMonth, string $locationScope = ''): array
     {
         $month = $this->normalize_month($periodMonth) ?? date('Y-m-01');
-        if (isset($this->inventoryHealthSummaryCache[$month])) {
-            return $this->inventoryHealthSummaryCache[$month];
+        $scope = strtoupper(trim($locationScope));
+        $cacheKey = $month . '|' . $scope;
+        if (isset($this->inventoryHealthSummaryCache[$cacheKey])) {
+            return $this->inventoryHealthSummaryCache[$cacheKey];
         }
 
         $emptyDomain = [
@@ -811,7 +821,7 @@ class Inventory_control_model extends CI_Model
             }
         }
 
-        $filteredSql = $this->inventory_health_filtered_sql(['month' => $month]);
+        $filteredSql = $this->inventory_health_filtered_sql(['month' => $month, 'location_scope' => $scope]);
         $mismatches = $this->db->query(
             "SELECT stock_domain,
                     COUNT(*) AS mismatch_rows,
@@ -839,7 +849,7 @@ class Inventory_control_model extends CI_Model
             ];
         }
 
-        $this->inventoryHealthSummaryCache[$month] = $result;
+        $this->inventoryHealthSummaryCache[$cacheKey] = $result;
         return $result;
     }
 
@@ -856,8 +866,12 @@ class Inventory_control_model extends CI_Model
         if (in_array($domain, ['MATERIAL', 'COMPONENT'], true)) {
             $conditions[] = 'h.stock_domain = ' . $this->db->escape($domain);
         }
+        $locationScope = strtoupper(trim((string)($filters['location_scope'] ?? '')));
+        if (in_array($locationScope, ['DIVISION', 'WAREHOUSE', 'COMPONENT'], true)) {
+            $conditions[] = 'h.location_scope = ' . $this->db->escape($locationScope);
+        }
         $divisionId = (int)($filters['division_id'] ?? 0);
-        if ($divisionId > 0) {
+        if ($divisionId > 0 && $locationScope !== 'WAREHOUSE') {
             $conditions[] = 'h.division_id = ' . $divisionId;
         }
         $q = trim((string)($filters['q'] ?? ''));
@@ -1934,12 +1948,7 @@ class Inventory_control_model extends CI_Model
         return [];
     }
 
-    /**
-     * Shows positive stock of the same material in another purchase profile.
-     * This is diagnostic only. A profile mismatch must be resolved by a
-     * deliberate profile merge/transfer or an administrative historical close,
-     * not by silently consuming another profile's stock and cost.
-     */
+    /** Shows positive stock of the same material in other purchase profiles. */
     private function get_deficit_related_profile_stock(array $header): array
     {
         if (strtoupper(trim((string)($header['stock_domain'] ?? ''))) !== 'MATERIAL'
@@ -1972,9 +1981,7 @@ class Inventory_control_model extends CI_Model
                     THEN COALESCE(SUM(s.total_value), 0) / SUM(s.closing_qty_content)
                     ELSE 0 END AS system_avg_cost", false)
             ->select("'MATERIAL' AS stock_domain", false)
-            ->select((int)($header['item_id'] ?? 0) . ' AS item_id', false)
-            ->select((int)($header['material_id'] ?? 0) . ' AS material_id', false)
-            ->select((int)($header['buy_uom_id'] ?? 0) . ' AS buy_uom_id', false)
+            ->select('MAX(s.item_id) AS item_id, MAX(s.material_id) AS material_id, MAX(s.buy_uom_id) AS buy_uom_id', false)
             ->select($contentUomId . ' AS content_uom_id', false)
             ->from('inv_division_monthly_stock s')
             ->where('s.month_key', $activeMonth)
@@ -1982,9 +1989,9 @@ class Inventory_control_model extends CI_Model
             ->where('s.destination_type', strtoupper((string)($header['destination_type'] ?? 'OTHER')))
             ->where('s.content_uom_id', $contentUomId)
             ->where('s.closing_qty_content >', 0.0001);
-        $this->apply_null_safe_where($query, 's.item_id', $header['item_id'] ?? null);
-        $this->apply_null_safe_where($query, 's.material_id', $header['material_id'] ?? null);
-        $this->apply_null_safe_where($query, 's.buy_uom_id', $header['buy_uom_id'] ?? null);
+        $materialId = (int)($header['material_id'] ?? 0);
+        if ($materialId > 0) $query->where('s.material_id', $materialId);
+        else $this->apply_null_safe_where($query, 's.item_id', $header['item_id'] ?? null);
         $query
             ->where("COALESCE(NULLIF(s.profile_key, ''), s.identity_key) <> " . $this->db->escape($profileKey), null, false)
             ->group_by(['s.profile_key', 's.identity_key'])
@@ -1993,6 +2000,62 @@ class Inventory_control_model extends CI_Model
             ->limit(12);
 
         return $this->enrich_deficit_profile_metadata($query->get()->result_array());
+    }
+
+    private function get_material_all_profile_stock_snapshot(array $header): array
+    {
+        $scope = strtoupper(trim((string)($header['location_scope'] ?? 'DIVISION')));
+        $divisionId = (int)($header['division_id'] ?? 0);
+        $contentUomId = (int)($header['content_uom_id'] ?? 0);
+        if ($contentUomId <= 0 || ($scope === 'DIVISION' && $divisionId <= 0)) {
+            return [];
+        }
+
+        $month = $this->normalize_month((string)($header['active_stock_month'] ?? '')) ?? date('Y-m-01');
+        $table = $scope === 'WAREHOUSE' ? 'inv_warehouse_monthly_stock' : 'inv_division_monthly_stock';
+        if (!$this->db->table_exists($table)) return [];
+
+        $query = $this->db->select('COUNT(*) AS profile_count, COALESCE(SUM(s.closing_qty_content),0) AS system_qty, COALESCE(SUM(s.total_value),0) AS system_total_value', false)
+            ->from($table . ' s')
+            ->where('s.month_key', $month)
+            ->where('s.content_uom_id', $contentUomId);
+        if ($scope === 'DIVISION') {
+            $query->where('s.division_id', $divisionId)
+                ->where('s.destination_type', strtoupper((string)($header['destination_type'] ?? 'OTHER')));
+        }
+        $materialId = (int)($header['material_id'] ?? 0);
+        $itemId = (int)($header['item_id'] ?? 0);
+        if ($materialId > 0) $query->where('s.material_id', $materialId);
+        elseif ($itemId > 0) $query->where('s.item_id', $itemId);
+        else return [];
+        $stock = $query->get()->row_array() ?: [];
+
+        $lotQty = 0.0;
+        if ($this->db->table_exists('inv_material_fifo_lot')) {
+            $lots = $this->db->select('COALESCE(SUM(l.qty_balance),0) AS lot_qty', false)
+                ->from('inv_material_fifo_lot l')
+                ->where('l.location_scope', $scope)
+                ->where('l.status', 'OPEN')
+                ->where('l.qty_balance >', 0)
+                ->where('l.content_uom_id', $contentUomId);
+            if ($scope === 'DIVISION') {
+                $lots->where('l.division_id', $divisionId)
+                    ->where('l.destination_type', strtoupper((string)($header['destination_type'] ?? 'OTHER')));
+            }
+            if ($materialId > 0) $lots->where('l.material_id', $materialId);
+            else $lots->where('l.item_id', $itemId);
+            $lotQty = (float)(($lots->get()->row_array())['lot_qty'] ?? 0);
+        }
+
+        $systemQty = round((float)($stock['system_qty'] ?? 0), 4);
+        $systemValue = round((float)($stock['system_total_value'] ?? 0), 2);
+        return [
+            'system_qty' => $systemQty,
+            'system_total_value' => $systemValue,
+            'system_avg_cost' => $systemQty > 0.0001 ? round($systemValue / $systemQty, 6) : 0.0,
+            'active_lot_qty' => round($lotQty, 4),
+            'profile_count' => (int)($stock['profile_count'] ?? 0),
+        ];
     }
 
     private function apply_null_safe_where($query, string $field, $value): void

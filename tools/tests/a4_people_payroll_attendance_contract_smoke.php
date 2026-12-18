@@ -184,6 +184,12 @@ foreach ($bonusContracts as [$method, $needles]) {
     a4PeopleCheck($block !== '', 'bonus/penalty method exists: ' . $method);
     a4PeopleContainsAll($block, $needles, $method);
 }
+$autoPenaltySync = a4PeopleMethod($payrollModel, 'sync_bonus_auto_penalties');
+a4PeopleContainsAll($autoPenaltySync, [
+    'att_shift_schedule', 'penalty_missing_attendance', 'default_points_deducted',
+    'approvedAttendanceRequests', 'MANUAL_ATTENDANCE', 'Pengajuan koreksi absensi disetujui; menggantikan penalti bolos',
+    'penalty_shift_not_ended', 'att_pending_request', "'LEAVE','SICK'",
+], 'automatic attendance penalty sync handles scheduled no-shows and approved corrections safely');
 
 // Employee-facing pages may only pivot employee identity for superadmin; slips/details bind employee ID.
 $selectedEmployee = a4PeopleMethod($myController, 'selected_employee_id');

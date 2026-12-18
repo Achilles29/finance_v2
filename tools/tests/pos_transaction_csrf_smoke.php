@@ -562,7 +562,7 @@ pos_transaction_csrf_check(
     'token generation uses 32 random bytes and hex encoding'
 );
 pos_transaction_csrf_check(
-    preg_match_all('/\$this->pos_transaction_csrf\(\)/', $controllerSource, $matches) === 9,
+    preg_match_all('/\$this->pos_transaction_csrf\(\)/', $controllerSource, $matches) === 10,
     'transaction CSRF tokens are generated only for the protected POS views and daily-sales notification action'
 );
 pos_transaction_csrf_check(
@@ -570,8 +570,8 @@ pos_transaction_csrf_check(
     'the eight relevant transaction views receive the rendered token'
 );
 pos_transaction_csrf_check(
-    preg_match_all('/\$this->require_pos_transaction_csrf\s*\(\s*\)/', $controllerSource, $matches) === 33,
-    'exactly thirty-two transaction writers and one refund-proof issuer call the scoped guard'
+    preg_match_all('/\$this->require_pos_transaction_csrf\s*\(\s*\)/', $controllerSource, $matches) === 34,
+    'thirty-three transaction writers including payment correction and one refund-proof issuer call the scoped guard'
 );
 
 $actions = [
@@ -1812,6 +1812,14 @@ $tokenHelper->setAccessible(true);
 $replacedToken = $tokenHelper->invoke($controller);
 pos_transaction_csrf_check(pos_transaction_csrf_hex64($replacedToken), 'malformed session token is replaced with an invariant 64-hex token');
 pos_transaction_csrf_check($session->writes === [$sessionKey], 'malformed session token is not reused');
+
+foreach ([['GET', [], 405], ['POST', [], 403], ['POST', [$headerName => str_repeat('b',64)], 403]] as [$method,$headers,$expectedStatus]) {
+    [$controller,$input,$session,$output,$model,$exception] = pos_transaction_csrf_invoke_action(
+        'report_sales_payment_line_update', $method, $headers, [$sessionKey => $validToken], [123]
+    );
+    pos_transaction_csrf_check($output->status === $expectedStatus, 'payment correction rejects ' . $method . ' without valid scoped CSRF');
+    pos_transaction_csrf_check($model->writerCalls === [], 'rejected payment correction cannot reach a writer');
+}
 
 if ($failures !== []) {
     foreach ($failures as $failure) {

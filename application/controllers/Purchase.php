@@ -1,5 +1,10 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
+
+require_once APPPATH . 'libraries/Purchase_database_spreadsheet_config.php';
+require_once APPPATH . 'libraries/Purchase_database_spreadsheet_sync.php';
+require_once APPPATH . 'libraries/Inventory_matrix_spreadsheet_config.php';
+require_once APPPATH . 'libraries/Product_sheet_client.php';
 require_once __DIR__ . '/../libraries/Finance_settlement_control.php';
 
 class Purchase extends MY_Controller
@@ -34,6 +39,7 @@ class Purchase extends MY_Controller
     const PAGE_REBUILD_IMPACT = 'purchase.rebuild.impact.index';
     const PAGE_REPORT = 'purchase.report.index';
     const PAGE_RECLASSIFY_PROFILE_DOMAIN = 'purchase.reclassify.profile.domain.index';
+    private const PAGE_PURCHASE_DATABASE = 'purchase.material.purchase_database.index';
 
     public function __construct()
     {
@@ -4859,7 +4865,7 @@ class Purchase extends MY_Controller
     public function item_price_history(int $itemId = 0)
     {
         $this->require_permission(self::PAGE_ORDER, 'view');
-        $itemId     = max(0, $itemId);
+        $itemId     = max(0, $itemId > 0 ? $itemId : (int)$this->input->get('item_id', true));
         $materialId = max(0, (int)$this->input->get('material_id', true));
 
         // Jika datang dari halaman material (material_id), cari item yang paling terakhir
@@ -4883,7 +4889,7 @@ class Purchase extends MY_Controller
         $preselected = null;
         if ($itemId > 0) {
             $preselected = $this->db
-                ->select('i.id, i.item_name, i.item_code, m.id AS material_id, m.material_name, cat.name AS category_name, COALESCE(cu.code, cu.name) AS content_uom, COALESCE(bu.code, bu.name) AS buy_uom', false)
+                ->select('i.id, i.item_name, i.item_code, i.material_id, i.is_material, m.material_name, cat.name AS category_name, COALESCE(cu.code, cu.name) AS content_uom, COALESCE(bu.code, bu.name) AS buy_uom', false)
                 ->from('mst_item i')
                 ->join('mst_material m', 'm.id = i.material_id', 'left')
                 ->join('mst_item_category cat', 'cat.id = i.item_category_id', 'left')
@@ -4902,6 +4908,265 @@ class Purchase extends MY_Controller
         ]);
     }
 
+    public function price_monitor_index()
+    {
+        $this->require_permission(self::PAGE_ORDER, 'view');
+        $filters = [
+            'q' => trim((string)$this->input->get('q', true)),
+            'type' => strtoupper(trim((string)$this->input->get('type', true))),
+            'status' => strtoupper(trim((string)$this->input->get('status', true))),
+            'date_from' => trim((string)$this->input->get('date_from', true)),
+            'date_to' => trim((string)$this->input->get('date_to', true)),
+            'page' => max(1, (int)$this->input->get('page', true)),
+        ];
+        if (!in_array($filters['type'], ['ALL', 'MATERIAL', 'NON_MATERIAL'], true)) $filters['type'] = 'ALL';
+        if (!in_array($filters['status'], ['ALL', 'INCREASE', 'ATTENTION', 'DRASTIC', 'NORMAL', 'MISSING_BASIS'], true)) $filters['status'] = 'ALL';
+        foreach (['date_from', 'date_to'] as $dateKey) {
+            if ($filters[$dateKey] !== '' && !preg_match('/^\\d{4}-\\d{2}-\\d{2}$/', $filters[$dateKey])) $filters[$dateKey] = '';
+        }
+        $perPage = 25;
+        $result = $this->Purchase_model->list_purchase_price_comparisons([
+            'q' => $filters['q'], 'type' => $filters['type'], 'status' => $filters['status'],
+            'date_from' => $filters['date_from'], 'date_to' => $filters['date_to'],
+            'limit' => $perPage, 'offset' => ($filters['page'] - 1) * $perPage,
+        ]);
+        $this->render('purchase/price_monitor_index', [
+            'title' => 'Pemantauan Perubahan Harga Purchase',
+            'active_menu' => 'purchase.material.price_history',
+            'filters' => $filters,
+            'rows' => $result['rows'],
+            'total' => $result['total'],
+            'per_page' => $perPage,
+        ]);
+    }
+
+    public function purchase_database_index()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'view');
+        $filters = [
+            'q' => trim((string)$this->input->get('q', true)),
+            'online_only' => (string)$this->input->get('online_only', true) === '1',
+            'division_id' => max(0, (int)$this->input->get('division_id', true)),
+            'page' => max(1, (int)$this->input->get('page', true)),
+        ];
+        $perPage = 50;
+        $result = $this->Purchase_model->purchase_database_rows($filters, $perPage, ($filters['page'] - 1) * $perPage);
+        $this->render('purchase/purchase_database_index', [
+            'title' => 'Database Purchase',
+            'active_menu' => 'purchase.material.purchase_database',
+            'filters' => $filters,
+            'rows' => $result['rows'],
+            'total' => $result['total'],
+            'per_page' => $perPage,
+            'divisions' => $this->Purchase_model->list_active_operational_divisions(),
+            'purchase_database_csrf' => $this->purchase_mutation_csrf(),
+            'can_edit' => $this->can(self::PAGE_PURCHASE_DATABASE, 'edit'),
+            'can_create' => $this->can(self::PAGE_PURCHASE_DATABASE, 'create'),
+            'can_delete' => $this->can(self::PAGE_PURCHASE_DATABASE, 'delete'),
+        ]);
+    }
+
+    public function purchase_database_spreadsheet_settings()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'edit');
+        $settings = Purchase_database_spreadsheet_config::load();
+        $serviceEmail = '';
+        try { $serviceEmail = (new Product_sheet_client())->serviceAccountEmail(); } catch (Throwable $e) { log_message('error', 'Purchase database spreadsheet service account unavailable: ' . $e->getMessage()); }
+        $this->render('purchase/purchase_database_spreadsheet_settings', [
+            'title' => 'Pengaturan Spreadsheet Database Purchase',
+            'active_menu' => 'purchase.material.purchase_database',
+            'settings' => $settings,
+            'spreadsheet_service_email' => $serviceEmail,
+            'csrf' => $this->purchase_mutation_csrf(),
+            'back_url' => site_url('purchase/database'),
+        ]);
+    }
+
+    public function purchase_database_spreadsheet_discover()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'edit');
+        if (!$this->require_purchase_mutation_csrf()) return;
+        try {
+            $spreadsheetId = Inventory_matrix_spreadsheet_config::parseSpreadsheetUrl((string)$this->input->post('spreadsheet_url', true));
+            $client = new Product_sheet_client();
+            $meta = $client->metadataForSpreadsheet($spreadsheetId);
+            $tabs = [];
+            foreach (($meta['sheets'] ?? []) as $sheet) {
+                $props = $sheet['properties'] ?? [];
+                if (($props['sheetType'] ?? '') === 'GRID') $tabs[] = ['id' => (int)$props['sheetId'], 'title' => (string)$props['title']];
+            }
+            $this->jsonOk(['spreadsheet_title' => (string)($meta['properties']['title'] ?? ''), 'tabs' => $tabs]);
+        } catch (Throwable $e) { $this->jsonError($e->getMessage(), 422); }
+    }
+
+    public function purchase_database_spreadsheet_save()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'edit');
+        if (!$this->require_purchase_mutation_csrf()) return;
+        try {
+            $spreadsheetId = Inventory_matrix_spreadsheet_config::parseSpreadsheetUrl((string)$this->input->post('spreadsheet_url', true));
+            $sheetId = filter_var($this->input->post('sheet_id', true), FILTER_VALIDATE_INT);
+            if ($sheetId === false || $sheetId < 0) throw new RuntimeException('Muat daftar tab lalu pilih DATABASE.');
+            $meta = (new Product_sheet_client())->metadataForSpreadsheet($spreadsheetId);
+            $title = '';
+            foreach (($meta['sheets'] ?? []) as $sheet) {
+                $props = $sheet['properties'] ?? [];
+                if ((int)($props['sheetId'] ?? -1) === $sheetId) $title = (string)($props['title'] ?? '');
+            }
+            Purchase_database_spreadsheet_config::save($spreadsheetId, $sheetId, $title);
+            $this->jsonOk(['message' => 'Spreadsheet Database Purchase tersimpan.', 'sheet_title' => $title]);
+        } catch (Throwable $e) { $this->jsonError($e->getMessage(), 422); }
+    }
+
+    public function purchase_database_spreadsheet_sync()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'edit');
+        if (!$this->require_purchase_mutation_csrf()) return;
+        try {
+            $settings = Purchase_database_spreadsheet_config::load();
+            if (!isset($settings['sheet_id']) || (int)$settings['sheet_id'] < 0 || ($settings['sheet_title'] ?? '') !== 'DATABASE') {
+                throw new RuntimeException('Simpan pengaturan tab DATABASE terlebih dahulu.');
+            }
+            $rows = [];
+            $offset = 0;
+            $total = null;
+            do {
+                $page = $this->Purchase_model->purchase_database_rows(['q' => '', 'online_only' => false, 'division_id' => 0], 200, $offset);
+                $total = (int)$page['total'];
+                $batch = (array)$page['rows'];
+                if (!$batch) break;
+                array_push($rows, ...$batch);
+                $offset += count($batch);
+            } while ($offset < $total && $offset < 10000);
+            $result = (new Purchase_database_spreadsheet_sync())->sync($settings, $rows);
+            $this->jsonOk(['message' => 'Spreadsheet diperbarui dari Finance: ' . number_format((int)$result['rows'], 0, ',', '.') . ' item.', 'rows' => $result['rows'], 'url' => $result['url']]);
+        } catch (Throwable $e) {
+            log_message('error', 'Purchase database spreadsheet sync failed: ' . $e->getMessage());
+            $this->jsonError($e->getMessage(), 422);
+        }
+    }
+
+    public function purchase_database_spreadsheet_import()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'edit');
+        if (!$this->require_purchase_mutation_csrf()) return;
+        try {
+            $settings = Purchase_database_spreadsheet_config::load();
+            $result = (new Purchase_database_spreadsheet_sync())->importSpreadsheetData($settings, function (int $catalogId, bool $eligible, array $offers): void {
+                if (!$this->Purchase_model->apply_purchase_database_sheet_row($catalogId, $eligible, $offers)) {
+                    throw new RuntimeException('Gagal menyimpan checkbox atau tautan online untuk ID katalog ' . $catalogId . '.');
+                }
+            });
+            $this->jsonOk(['message' => 'Finance diperbarui dari spreadsheet: ' . number_format((int)$result['rows'], 0, ',', '.') . ' item (checkbox dan tautan online).', 'rows' => $result['rows'], 'url' => $result['url']]);
+        } catch (Throwable $e) {
+            log_message('error', 'Purchase database spreadsheet import failed: ' . $e->getMessage());
+            $this->jsonError($e->getMessage(), 422);
+        }
+    }
+
+    public function purchase_database_offers(int $catalogId = 0)
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'view');
+        $catalogId = max(0, $catalogId ?: (int)$this->input->get('catalog_id', true));
+        if (!$this->Purchase_model->purchase_database_catalog($catalogId)) {
+            $this->jsonError('Barang katalog tidak ditemukan.', 404);
+            return;
+        }
+        $this->jsonOk(['offers' => $this->Purchase_model->purchase_database_offers($catalogId)]);
+    }
+
+    public function purchase_database_history()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'view');
+        $catalogId = max(0, (int)$this->input->get('catalog_id', true));
+        $catalog = $this->Purchase_model->purchase_database_catalog($catalogId);
+        if (!$catalog) {
+            $this->jsonError('Barang katalog tidak ditemukan.', 404);
+            return;
+        }
+        $itemId = (int)($catalog['item_id'] ?? 0);
+        $materialId = (int)($catalog['material_id'] ?? 0);
+        if ($itemId <= 0 && $materialId > 0 && $this->db->table_exists('inv_stock_movement_log')) {
+            $row = $this->db->query("SELECT item_id FROM inv_stock_movement_log WHERE material_id=? AND movement_type='PURCHASE_IN' AND item_id IS NOT NULL ORDER BY movement_date DESC,id DESC LIMIT 1", [$materialId])->row_array();
+            $itemId = (int)($row['item_id'] ?? 0);
+        }
+        $history = $itemId > 0 ? $this->Purchase_model->get_item_price_history($itemId, 30, 0) : ['rows' => [], 'total' => 0];
+        $this->jsonOk(['catalog' => $catalog, 'rows' => $history['rows'], 'total' => $history['total']]);
+    }
+
+    public function purchase_database_eligibility_update()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'edit');
+        if (!$this->require_purchase_mutation_csrf()) return;
+        $catalogId = max(0, (int)$this->input->post('catalog_id', true));
+        $eligible = (string)$this->input->post('online_eligible', true);
+        if ($catalogId <= 0 || !in_array($eligible, ['0', '1'], true) || !$this->Purchase_model->purchase_database_catalog($catalogId)) {
+            $this->jsonError('Barang atau status belanja online tidak valid.', 422);
+            return;
+        }
+        $this->Purchase_model->set_purchase_online_eligible($catalogId, $eligible === '1');
+        $this->jsonOk(['message' => 'Pengaturan belanja online tersimpan.']);
+    }
+
+    public function purchase_database_offer_store()
+    {
+        $offerId = max(0, (int)$this->input->post('offer_id', true));
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, $offerId > 0 ? 'edit' : 'create');
+        if (!$this->require_purchase_mutation_csrf()) return;
+        $catalogId = max(0, (int)$this->input->post('catalog_id', true));
+        $shop = trim((string)$this->input->post('shop_name', true));
+        $url = trim((string)$this->input->post('product_url', true));
+        $price = (float)$this->input->post('price', true);
+        $shipping = (float)$this->input->post('shipping_fee', true);
+        $contentQty = (float)$this->input->post('package_content_qty', true);
+        $parts = parse_url($url);
+        if (!$this->Purchase_model->purchase_database_catalog($catalogId) || $shop === '' || strlen($shop) > 100
+            || !is_array($parts) || !in_array(strtolower((string)($parts['scheme'] ?? '')), ['http', 'https'], true)
+            || empty($parts['host']) || isset($parts['user']) || isset($parts['pass']) || strlen($url) > 1000
+            || strlen((string)$this->input->post('listing_title', true)) > 180
+            || strlen((string)$this->input->post('notes', true)) > 255
+            || !is_finite($price) || $price <= 0 || !is_finite($shipping) || $shipping < 0
+            || !is_finite($contentQty) || $contentQty <= 0) {
+            $this->jsonError('Isi toko, tautan http/https, harga, ongkir, dan kuantitas kemasan yang valid.', 422);
+            return;
+        }
+        if ($offerId > 0) {
+            $existing = $this->Purchase_model->purchase_database_offer($offerId);
+            if (!$existing || (int)$existing['catalog_id'] !== $catalogId) {
+                $this->jsonError('Penawaran tidak ditemukan untuk barang ini.', 404);
+                return;
+            }
+        }
+        $savedId = $this->Purchase_model->save_purchase_online_offer([
+            'catalog_id' => $catalogId,
+            'shop_name' => $shop,
+            'listing_title' => (string)$this->input->post('listing_title', true),
+            'product_url' => $url,
+            'price' => $price,
+            'shipping_fee' => $shipping,
+            'package_content_qty' => $contentQty,
+            'notes' => (string)$this->input->post('notes', true),
+        ], $offerId);
+        if ($savedId <= 0) {
+            $this->jsonError('Gagal menyimpan penawaran online.', 500);
+            return;
+        }
+        $this->jsonOk(['offer_id' => $savedId, 'message' => 'Penawaran online tersimpan.']);
+    }
+
+    public function purchase_database_offer_delete()
+    {
+        $this->require_permission(self::PAGE_PURCHASE_DATABASE, 'delete');
+        if (!$this->require_purchase_mutation_csrf()) return;
+        $offerId = max(0, (int)$this->input->post('offer_id', true));
+        if ($offerId <= 0 || !$this->Purchase_model->purchase_database_offer($offerId)) {
+            $this->jsonError('Penawaran online tidak ditemukan.', 404);
+            return;
+        }
+        $this->Purchase_model->delete_purchase_online_offer($offerId);
+        $this->jsonOk(['message' => 'Penawaran online dinonaktifkan.']);
+    }
+
     public function item_price_history_item_search()
     {
         $this->require_permission(self::PAGE_ORDER, 'view');
@@ -4912,7 +5177,7 @@ class Purchase extends MY_Controller
         }
 
         $rows = $this->db
-            ->select('i.id, i.item_name, i.item_code, m.material_name, cat.name AS category_name, COALESCE(cu.code, cu.name) AS content_uom, COALESCE(bu.code, bu.name) AS buy_uom', false)
+            ->select('i.id, i.item_name, i.item_code, i.material_id, i.is_material, m.material_name, cat.name AS category_name, COALESCE(cu.code, cu.name) AS content_uom, COALESCE(bu.code, bu.name) AS buy_uom', false)
             ->from('mst_item i')
             ->join('mst_material m', 'm.id = i.material_id', 'left')
             ->join('mst_item_category cat', 'cat.id = i.item_category_id', 'left')

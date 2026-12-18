@@ -278,7 +278,7 @@ $initDateTo   = ($filters['date_to']   ?? '') !== '' ? $filters['date_to']   : $
 <!-- ============================================================ -->
 <?php if ($canEditPaymentMethod): ?>
 <div class="modal fade" id="paymentMethodEditModal" tabindex="-1" aria-hidden="true">
-  <div class="modal-dialog modal-dialog-centered">
+  <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
     <div class="modal-content">
       <div class="modal-header">
         <h5 class="modal-title">Edit Metode Pembayaran</h5>
@@ -294,24 +294,10 @@ $initDateTo   = ($filters['date_to']   ?? '') !== '' ? $filters['date_to']   : $
           <label class="form-label small text-muted mb-1">Metode Saat Ini</label>
           <div class="form-control bg-light" id="payment_edit_current_method">-</div>
         </div>
-        <div class="mb-3">
-          <label class="form-label small text-muted mb-1">Metode Baru <span class="text-danger">*</span></label>
-          <select class="form-select" id="payment_edit_method_id">
-            <option value="">Pilih metode pembayaran...</option>
-            <?php foreach ($paymentMethodOptions as $method): ?>
-              <option value="<?php echo (int)($method['id'] ?? 0); ?>">
-                <?php echo html_escape((string)($method['method_name'] ?? '-')); ?>
-                <?php echo !empty($method['method_type']) ? ' • ' . html_escape((string)$method['method_type']) : ''; ?>
-              </option>
-            <?php endforeach; ?>
-          </select>
-        </div>
-        <div class="mb-0">
-          <label class="form-label small text-muted mb-1">Rekening Tujuan</label>
-          <div class="form-control bg-light" id="payment_edit_account_preview">
-            Pilih metode untuk melihat rekening perusahaan yang terkait.
-          </div>
-        </div>
+        <p class="small text-muted">Bagi nominal pembayaran ini ke satu atau beberapa metode. Total harus tetap sama; ini bukan penambahan tagihan.</p>
+        <div id="payment_edit_rows"></div>
+        <button type="button" class="btn btn-sm btn-outline-primary mb-3" id="payment_edit_add">+ Tambah metode</button>
+        <div class="border rounded p-3 bg-light" aria-live="polite" id="payment_edit_summary"></div>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Batal</button>
@@ -459,12 +445,18 @@ document.addEventListener('DOMContentLoaded', function () {
   /* Edit payment method fields */
   const payMethodEditModalEl = document.getElementById('paymentMethodEditModal');
   const payMethodEditModal   = payMethodEditModalEl && window.bootstrap ? new bootstrap.Modal(payMethodEditModalEl) : null;
-  const payMethodField       = document.getElementById('payment_edit_method_id');
+  const payMethodRowsEl = document.getElementById('payment_edit_rows');
+  const payMethodAddBtn = document.getElementById('payment_edit_add');
+  const payMethodSummary = document.getElementById('payment_edit_summary');
+  let paymentEditRows = [];
+  let paymentEditSaving = false;
+  let paymentEditOpening = false;
+  let restorePaymentDetail = false;
+  let detailPayments = [];
   const payMethodSaveBtn     = document.getElementById('btn-save-payment-method');
   const payMethodTitleEl     = document.getElementById('payment_edit_title');
   const payMethodMetaEl      = document.getElementById('payment_edit_meta');
   const payMethodCurrentEl   = document.getElementById('payment_edit_current_method');
-  const payMethodAccountEl   = document.getElementById('payment_edit_account_preview');
   const payMethodFlashEl     = document.getElementById('payment_edit_flash');
   let activePaymentTrigger   = null;
 
@@ -559,7 +551,7 @@ document.addEventListener('DOMContentLoaded', function () {
   async function postForm(url, params) {
     const response = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' },
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', 'X-Pos-Transaction-CSRF': posTransactionCsrfToken },
       body: new URLSearchParams(params).toString()
     });
     const result = await response.json();
@@ -686,6 +678,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
   /* ── Payment history (with edit button) ────────────────── */
   function renderPaymentHistory(payments) {
+    detailPayments = Array.isArray(payments) ? payments : [];
     const target = document.getElementById('paid_detail_payment_history');
     if (!target) return;
     if (!Array.isArray(payments) || !payments.length) {
@@ -713,6 +706,7 @@ document.addEventListener('DOMContentLoaded', function () {
                   class="btn btn-sm btn-outline-primary pos-paid-pay-edit-btn js-edit-payment-line"
                   data-edit-trigger="1"
                   data-payment-line-id="${Number(line.id || 0)}"
+                  data-payment-type="${escapeHtml(payment.payment_type || '')}"
                   data-payment-no="${escapeHtml(String(payment.payment_no || '-'))}"
                   data-line-no="${Number(line.line_no || 0)}"
                   data-current-method-id="${Number(line.payment_method_id || 0)}"
@@ -842,74 +836,129 @@ document.addEventListener('DOMContentLoaded', function () {
   }
 
   /* ── Edit payment method ─────────────────────────────────── */
-  function updatePayMethodAccountPreview() {
-    if (!payMethodField || !payMethodAccountEl) return;
-    payMethodAccountEl.textContent = accountTextFromMethod(paymentMethodMap[String(payMethodField.value || '')] || null);
+  function paymentSplitAllowed() {
+    return activePaymentTrigger?.dataset.paymentType === 'FINAL';
   }
-
+  function paymentEditTotal() {
+    return paymentEditRows.reduce((sum, row) => sum + Math.round(Number(row.amount || 0) * 100), 0);
+  }
+  function validatePaymentEdit() {
+    const expected = Math.round(Number(activePaymentTrigger?.dataset.amount || 0) * 100);
+    const total = paymentEditTotal();
+    const valid = paymentEditRows.length > 0 && paymentEditRows.every(row =>
+      Number(row.payment_method_id) > 0 && /^\d+(?:\.\d{1,2})?$/.test(String(row.amount)) && Number(row.amount) > 0
+    ) && total === expected;
+    if (payMethodSummary) {
+      payMethodSummary.textContent = 'Total pembagian: ' + money(total / 100) + ' dari ' + money(expected / 100) +
+        (total === expected ? ' • Sesuai' : ' • Selisih: ' + money((total - expected) / 100));
+      payMethodSummary.classList.toggle('text-danger', total !== expected);
+      payMethodSummary.classList.toggle('text-success', total === expected);
+    }
+    if (payMethodSaveBtn) payMethodSaveBtn.disabled = paymentEditSaving || !valid;
+    if (payMethodAddBtn) {
+      payMethodAddBtn.disabled = paymentEditSaving || paymentEditRows.length >= 10 || !paymentSplitAllowed();
+      payMethodAddBtn.hidden = !paymentSplitAllowed();
+    }
+    return valid;
+  }
+  function renderPaymentEditRows() {
+    if (!payMethodRowsEl) return;
+    payMethodRowsEl.innerHTML = paymentEditRows.map((row,index) => `
+      <div class="border rounded p-3 mb-2" data-split-row="${index}">
+        <div class="d-flex justify-content-between align-items-center mb-2"><strong>Metode ${index+1}</strong>
+          <button type="button" class="btn btn-sm btn-outline-danger" data-remove-split="${index}" ${paymentEditRows.length===1?'disabled':''} aria-label="Hapus metode ${index+1}">Hapus</button></div>
+        <div class="row g-2">
+          <div class="col-md-6"><label class="form-label" for="split-method-${index}">Metode pembayaran</label><select id="split-method-${index}" class="form-select" data-split-field="payment_method_id" data-index="${index}">
+            <option value="">Pilih metode...</option>${paymentMethodOptions.map(method => `<option value="${Number(method.id)}" ${Number(method.id)===Number(row.payment_method_id)?'selected':''}>${escapeHtml(method.method_name || '-')}</option>`).join('')}</select></div>
+          <div class="col-md-6"><label class="form-label" for="split-amount-${index}">Nominal (Rp)</label><input id="split-amount-${index}" class="form-control" type="number" inputmode="decimal" min="0.01" step="0.01" value="${escapeHtml(row.amount)}" data-split-field="amount" data-index="${index}" ${paymentSplitAllowed()?'':'readonly'}></div>
+          <div class="col-12"><label class="form-label" for="split-ref-${index}">Referensi (opsional)</label><input id="split-ref-${index}" class="form-control" maxlength="100" value="${escapeHtml(row.reference_no)}" data-split-field="reference_no" data-index="${index}" ${paymentSplitAllowed()?'':'readonly'}></div>
+        </div>
+        <div class="small text-muted mt-2 text-break" data-split-account="${index}">${escapeHtml(accountTextFromMethod(paymentMethodMap[String(row.payment_method_id)]))}</div>
+      </div>`).join('');
+    validatePaymentEdit();
+  }
   function openPaymentMethodEdit(trigger) {
-    if (!payMethodEditModal) return;
+    if (!payMethodEditModal || paymentEditSaving || paymentEditOpening) return;
     activePaymentTrigger = trigger;
     if (payMethodTitleEl) payMethodTitleEl.textContent = (trigger.dataset.paymentNo || '-') + ' • line ' + (trigger.dataset.lineNo || '-');
-    if (payMethodMetaEl)  payMethodMetaEl.textContent  = 'Nominal ' + money(trigger.dataset.amount || 0) + ' • Referensi ' + (trigger.dataset.referenceNo || '-');
+    if (payMethodMetaEl) payMethodMetaEl.textContent = 'Nominal tetap: ' + money(trigger.dataset.amount || 0);
     if (payMethodCurrentEl) payMethodCurrentEl.textContent = (trigger.dataset.currentMethodName || '-') + ' • ' + (trigger.dataset.currentAccount || 'Rekening belum dihubungkan');
-    if (payMethodField) {
-      payMethodField.value = String(trigger.dataset.currentMethodId || '');
-    }
+    paymentEditRows = [{payment_method_id:String(trigger.dataset.currentMethodId || ''), amount:String(trigger.dataset.amount || ''), reference_no:trigger.dataset.referenceNo || ''}];
     if (payMethodFlashEl) payMethodFlashEl.classList.add('d-none');
-    updatePayMethodAccountPreview();
-    payMethodEditModal.show();
+    renderPaymentEditRows();
+    restorePaymentDetail = !!detailModalEl?.classList.contains('show');
+    if (restorePaymentDetail && detailModal) {
+      paymentEditOpening = true;
+      detailModalEl.addEventListener('hidden.bs.modal', () => {
+        paymentEditOpening = false;
+        payMethodEditModal.show();
+      }, {once:true});
+      detailModal.hide();
+    } else payMethodEditModal.show();
   }
-
-  if (payMethodField) {
-    payMethodField.addEventListener('change', updatePayMethodAccountPreview);
-  }
-
-  if (payMethodSaveBtn) {
-    payMethodSaveBtn.addEventListener('click', async function () {
-      if (!activePaymentTrigger) return;
-      const paymentLineId   = Number(activePaymentTrigger.dataset.paymentLineId || 0);
-      const paymentMethodId = Number(payMethodField?.value || 0);
-      if (paymentLineId <= 0) {
-        setFlashIn(payMethodFlashEl, 'danger', 'Line pembayaran tidak valid.');
-        return;
-      }
-      if (paymentMethodId <= 0) {
-        setFlashIn(payMethodFlashEl, 'warning', 'Pilih metode pembayaran terlebih dahulu.');
-        return;
-      }
-      const origHtml = payMethodSaveBtn.innerHTML;
-      payMethodSaveBtn.disabled = true;
-      payMethodSaveBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Menyimpan...';
-      try {
-        const result = await postForm('<?php echo site_url('pos/reports/sales/payment-line/update'); ?>/' + paymentLineId, { payment_method_id: String(paymentMethodId) });
-        const line = result.line || {};
-        /* Update DOM di modal detail */
-        const row = document.querySelector('[data-payment-line-row="' + paymentLineId + '"]');
-        if (row) {
-          const methodTarget  = row.querySelector('[data-method-target]');
-          const accountTarget = row.querySelector('[data-account-target]');
-          const methodName    = String(line.method_name || '-');
-          const accountName   = [line.company_account_name || '', line.company_bank_name || '', line.company_account_code || ''].filter((p) => String(p).trim()).join(' • ') || 'Tanpa rekening';
-          if (methodTarget)  methodTarget.textContent  = methodName;
-          if (accountTarget) accountTarget.textContent = accountName;
-          const editTrigger = row.querySelector('[data-edit-trigger]');
-          if (editTrigger) {
-            editTrigger.dataset.currentMethodId   = String(line.payment_method_id || paymentMethodId);
-            editTrigger.dataset.currentMethodName = methodName;
-            editTrigger.dataset.currentAccount    = accountName;
-          }
-        }
-        setFlashIn(document.getElementById('paid_detail_alert'), 'success', result.message || 'Metode pembayaran berhasil diperbarui.');
-        if (payMethodEditModal) payMethodEditModal.hide();
-      } catch (error) {
-        setFlashIn(payMethodFlashEl, 'danger', error && error.message ? error.message : 'Gagal memperbarui metode pembayaran.');
-      } finally {
-        payMethodSaveBtn.disabled = false;
-        payMethodSaveBtn.innerHTML = origHtml;
-      }
-    });
-  }
+  payMethodRowsEl?.addEventListener('input', event => {
+    const field = event.target.dataset.splitField;
+    if (!field || paymentEditSaving) return;
+    const index = Number(event.target.dataset.index);
+    paymentEditRows[index][field] = event.target.value;
+    const preview = payMethodRowsEl.querySelector('[data-split-account="'+index+'"]');
+    if (preview) preview.textContent = accountTextFromMethod(paymentMethodMap[String(paymentEditRows[index].payment_method_id)]);
+    validatePaymentEdit();
+  });
+  payMethodRowsEl?.addEventListener('click', event => {
+    const button = event.target.closest('[data-remove-split]');
+    if (!button || paymentEditSaving || paymentEditRows.length <= 1) return;
+    paymentEditRows.splice(Number(button.dataset.removeSplit),1);
+    renderPaymentEditRows();
+  });
+  payMethodAddBtn?.addEventListener('click', () => {
+    if (paymentEditSaving || !paymentSplitAllowed() || paymentEditRows.length>=10) return;
+    const remaining = Math.max(0,Math.round(Number(activePaymentTrigger.dataset.amount)*100)-paymentEditTotal());
+    paymentEditRows.push({payment_method_id:'',amount:remaining?String(remaining/100):'',reference_no:''});
+    renderPaymentEditRows();
+  });
+  payMethodEditModalEl?.addEventListener('hide.bs.modal', event => { if (paymentEditSaving) event.preventDefault(); });
+  payMethodEditModalEl?.addEventListener('hidden.bs.modal', () => {
+    if (restorePaymentDetail) {
+      restorePaymentDetail = false;
+      detailModal?.show();
+    }
+  });
+  payMethodSaveBtn?.addEventListener('click', async () => {
+    if (!activePaymentTrigger || paymentEditSaving || !validatePaymentEdit()) return;
+    const trigger = activePaymentTrigger;
+    const lineId = Number(trigger.dataset.paymentLineId);
+    const payload = paymentSplitAllowed() ? {
+      payment_lines:JSON.stringify(paymentEditRows),
+      expected_amount:String(trigger.dataset.amount),
+      expected_method_id:String(trigger.dataset.currentMethodId)
+    } : {payment_method_id:String(paymentEditRows[0].payment_method_id)};
+    const oldLabel = payMethodSaveBtn.innerHTML;
+    paymentEditSaving = true;
+    validatePaymentEdit();
+    payMethodRowsEl.querySelectorAll('input,select,button').forEach(el=>{el.disabled=true;});
+    payMethodSaveBtn.textContent = 'Menyimpan...';
+    let saved = false;
+    try {
+      const result = await postForm('<?php echo site_url('pos/reports/sales/payment-line/update'); ?>/' + lineId, payload);
+      const replacements = result.lines?.length ? result.lines : [result.line];
+      detailPayments.forEach(payment => {
+        payment.lines = (payment.lines || []).flatMap(line => Number(line.id)===lineId ? replacements : [line]);
+      });
+      renderPaymentHistory(detailPayments);
+      setFlashIn(document.getElementById('paid_detail_alert'),'success',result.message || 'Pembayaran berhasil disimpan.');
+      saved = true;
+      activePaymentTrigger = null;
+      loadRecents().catch(()=>{}); // The saved detail remains valid if list refresh fails.
+    } catch (error) {
+      setFlashIn(payMethodFlashEl,'danger',error.message || 'Gagal menyimpan pembayaran.');
+    } finally {
+      paymentEditSaving = false;
+      payMethodSaveBtn.innerHTML = oldLabel;
+      if (saved) payMethodEditModal.hide();
+      else renderPaymentEditRows();
+    }
+  });
 
   /* ── Refund helpers ─────────────────────────────────────── */
   function fillRefundReasonOptions() {

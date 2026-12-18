@@ -667,6 +667,8 @@ class Inventory_control extends MY_Controller
         return [
             'month' => $month,
             'stock_domain' => in_array($domain, ['MATERIAL', 'COMPONENT'], true) ? $domain : '',
+            'location_scope' => in_array(strtoupper(trim((string)$this->input->get('location_scope', true))), ['DIVISION', 'WAREHOUSE', 'COMPONENT'], true)
+                ? strtoupper(trim((string)$this->input->get('location_scope', true))) : '',
             'division_id' => $divisionId > 0 ? $divisionId : 0,
             'q' => trim((string)$this->input->get('q', true)),
         ];

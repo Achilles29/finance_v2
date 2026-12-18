@@ -44,12 +44,44 @@ class Notification_center extends MY_Controller
             redirect('notification-center'); return;
         }
         try {
-            $data=$this->input->post('notifications');
+            if ($this->input->post('notification_form_complete',true)!=='1') throw new RuntimeException('Formulir tidak lengkap atau terlalu besar. Muat ulang; pengaturan lama tidak diubah.');
+            $json=$this->input->post('notifications_json');
+            if ($json!==null && (!is_string($json) || strlen($json)>200000)) throw new RuntimeException('Ukuran pengaturan tidak valid.');
+            $data=$json!==null ? json_decode($json,true,32,JSON_THROW_ON_ERROR) : $this->input->post('notifications');
             $this->Module_notification_model->save_center_settings(is_array($data)?$data:[],(int)($this->current_user['id']??0));
-            $this->session->set_flashdata('success','Status, ritme, dan tujuan notifikasi berhasil disimpan.');
+            $this->session->set_flashdata('success','Status, ritme, jam kirim, dan tujuan notifikasi berhasil disimpan.');
         } catch (Throwable $error) {
             $this->session->set_flashdata('error',$error->getMessage());
         }
         redirect('notification-center');
+    }
+
+    public function test_send(): void
+    {
+        $this->require_superadmin();
+        $token=(string)$this->input->post('notification_center_csrf',true);
+        if (strtoupper((string)$this->input->method(true))!=='POST' || !hash_equals($this->token(),$token)) {
+            $this->json_response(['ok'=>false,'message'=>'Sesi pengaturan kedaluwarsa. Muat ulang halaman.'],403);
+            return;
+        }
+        try {
+            $channel=strtoupper(trim((string)$this->input->post('channel',true)));
+            $event=trim((string)$this->input->post('event',true));
+            $targets=$this->input->post('targets');
+            $queued=$this->Module_notification_model->enqueue_test_now(
+                $channel,$event,is_array($targets)?$targets:[],(int)($this->current_user['id']??0)
+            );
+            $this->json_response(['ok'=>true,'queued'=>$queued,'message'=>$queued>0
+                ? 'Pesan uji masuk antrean. Worker kanal akan mengirimkannya.'
+                : 'Tidak ada tujuan terpilih untuk dikirimi pesan uji.']);
+        } catch (Throwable $error) {
+            $this->json_response(['ok'=>false,'message'=>$error->getMessage()],400);
+        }
+    }
+
+    private function json_response(array $payload, int $status=200): void
+    {
+        $this->output->set_status_header($status)->set_content_type('application/json')
+            ->set_output(json_encode($payload,JSON_INVALID_UTF8_SUBSTITUTE));
     }
 }

@@ -7,6 +7,7 @@ $links = [
     ['key' => 'self-order', 'label' => 'Self Order', 'url' => site_url('pos/self-order/orders'), 'enabled' => true],
     ['key' => 'reservation', 'label' => 'Reservasi', 'url' => site_url('pos/reservations'), 'enabled' => true],
     ['key' => 'online-food', 'label' => 'Online Food', 'url' => site_url('pos/online-food/settings'), 'enabled' => true],
+    ['key' => 'online-shop', 'label' => 'Online Shop', 'url' => site_url('pos/online-shop'), 'enabled' => true],
     ['key' => 'stock-commit-audit', 'label' => 'Audit Commit', 'url' => site_url('pos/stock-commit-audit'), 'enabled' => true],
     ['key' => 'daily-recon-settings', 'label' => 'Gate Daily Recon', 'url' => site_url('pos/daily-recon-settings'), 'enabled' => true],
     ['key' => 'outlet-terminal', 'label' => 'Outlet + Terminal', 'url' => site_url('pos/outlets-terminals'), 'enabled' => true],

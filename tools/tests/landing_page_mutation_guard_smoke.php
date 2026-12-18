@@ -68,6 +68,9 @@ $writers = [
     'menu_store' => 'add_product_to_landing(',
     'menu_delete' => 'remove_product_from_landing(',
     'menu_toggle' => 'toggle_landing_product(',
+    'roastery_categories_update' => 'save_roastery_categories(',
+    'rajaongkir_save' => 'Rajaongkir_config::save(',
+    'rajaongkir_search' => 'Rajaongkir_config::search(',
     'gallery_store' => 'insert_gallery(',
     'gallery_update' => 'update_gallery(',
     'gallery_delete' => 'delete_gallery(',
@@ -90,6 +93,10 @@ foreach ($writers as $name => $writer) {
             && $before($source, 'require_landing_mutation()', $writer),
         $name . ' checks permission and scoped POST+CSRF before ' . $writer
     );
+}
+
+foreach (['rajaongkir_save', 'rajaongkir_search'] as $name) {
+    $check(strpos($method($name), 'is_superadmin()') !== false, $name . ' restricts secret settings to superadmin');
 }
 
 $check(

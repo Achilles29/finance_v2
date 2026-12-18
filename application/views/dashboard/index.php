@@ -118,7 +118,7 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
   .fd-item.kritis { background:#fffaf5; border-color:rgba(239,108,0,.18); }
   .fd-item-title { font-weight:800; color:#6f2119; }
   .fd-item-meta { margin-top:.16rem; color:#8b7772; font-size:.84rem; }
-  .fd-recon-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; }
+  .fd-recon-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
   .fd-recon-card { position:relative; overflow:hidden; padding:1rem; background:linear-gradient(145deg,#fff 0%,#fff9f5 100%); }
   .fd-recon-card::after { content:""; position:absolute; width:150px; height:150px; right:-52px; top:-66px; border-radius:50%; background:rgba(168,35,44,.08); pointer-events:none; }
   .fd-recon-head { position:relative; z-index:1; display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; margin-bottom:.9rem; }
@@ -160,8 +160,9 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
   .fd-production-stat { border:1px solid rgba(170,95,78,.14); border-radius:14px; background:#fffaf7; padding:.65rem .72rem; text-align:center; }
   .fd-production-stat .num { display:block; color:#6f2119; font-size:1.18rem; font-weight:900; line-height:1.1; }
   .fd-production-stat .lbl { display:block; margin-top:.2rem; color:#8b7772; font-size:.68rem; font-weight:800; letter-spacing:.035em; text-transform:uppercase; }
-  .fd-production-list { display:grid; gap:.58rem; }
+  .fd-production-list { display:grid; gap:.58rem; max-height:660px; overflow:auto; padding-right:.2rem; }
   .fd-production-row { display:grid; grid-template-columns:minmax(180px,.95fr) minmax(220px,1.4fr) minmax(165px,.8fr) auto; gap:.75rem; align-items:center; border:1px solid rgba(170,95,78,.15); border-radius:16px; background:linear-gradient(135deg,#fffdfb,#fff7f2); padding:.78rem .85rem; }
+  .fd-production-row[hidden] { display:none; }
   .fd-production-row.ready { border-color:rgba(46,125,50,.24); background:linear-gradient(135deg,#fbfffb,#f1fbf2); }
   .fd-production-row.waiting { border-color:rgba(230,129,0,.24); background:linear-gradient(135deg,#fffdf8,#fff6e7); }
   .fd-production-name { color:#5a231d; font-size:.9rem; font-weight:900; }
@@ -177,6 +178,23 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
   .fd-production-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:.35rem; }
   .fd-production-btn { display:inline-flex; align-items:center; gap:.25rem; border:1px solid rgba(143,45,35,.28); border-radius:9px; background:#fff; color:#8f2d23; padding:.28rem .48rem; font-size:.7rem; font-weight:900; text-decoration:none; white-space:nowrap; }
   .fd-production-btn:hover { background:#8f2d23; border-color:#8f2d23; color:#fff; }
+  .fd-production-details { grid-column:1/-1; border-top:1px solid rgba(170,95,78,.16); padding-top:.55rem; }
+  .fd-production-details summary { color:#8f2d23; cursor:pointer; font-size:.72rem; font-weight:900; }
+  .fd-formula-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:.4rem; margin-top:.55rem; }
+  .fd-formula-line { display:flex; justify-content:space-between; gap:.55rem; align-items:flex-start; border:1px solid rgba(120,95,80,.13); border-radius:10px; padding:.42rem .5rem; background:#fff; font-size:.72rem; }
+  .fd-formula-line strong { color:#54332c; }
+  .fd-formula-line small { display:block; color:#8b7772; }
+  .fd-formula-state { flex:0 0 auto; border-radius:999px; padding:.12rem .38rem; font-size:.63rem; font-weight:900; white-space:nowrap; }
+  .fd-formula-state.ok { color:#246b32; background:#eaf7ed; }
+  .fd-formula-state.warn { color:#a54e00; background:#fff1d9; }
+  .fd-formula-state.missing { color:#ad1c27; background:#ffeaec; }
+  .fd-purchase-list { display:grid; gap:.55rem; max-height:560px; overflow:auto; }
+  .fd-purchase-row { border:1px solid rgba(174,116,24,.2); border-radius:14px; background:linear-gradient(135deg,#fffdf7,#fff8e7); padding:.7rem .8rem; }
+  .fd-purchase-row summary { display:flex; justify-content:space-between; gap:.75rem; align-items:center; cursor:pointer; color:#684311; font-size:.82rem; font-weight:900; }
+  .fd-purchase-row summary small { color:#8b7772; font-size:.69rem; font-weight:700; }
+  .fd-purchase-lines { display:grid; gap:.35rem; margin-top:.6rem; }
+  .fd-purchase-line { display:grid; grid-template-columns:minmax(190px,.7fr) minmax(0,1.3fr); gap:.5rem; align-items:center; border-top:1px solid rgba(174,116,24,.14); padding:.4rem .1rem; font-size:.7rem; }
+  .fd-purchase-line.head { color:#8b7772; font-size:.62rem; font-weight:900; text-transform:uppercase; }
   /* Product stock */
   .fd-prod-row { border-radius:16px; border:1px solid rgba(170,95,78,.14); overflow:hidden; }
   .fd-prod-head { display:flex; align-items:center; justify-content:space-between; gap:.8rem; padding:.85rem 1rem; background:#fffaf7; cursor:pointer; }
@@ -296,6 +314,8 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
     .fd-chart-grid, .fd-2col, .fd-adjust-grid, .fd-recon-grid, .fd-lot-grid { grid-template-columns:1fr; }
     .fd-production-row { grid-template-columns:1fr; }
     .fd-production-actions { justify-content:flex-start; }
+    .fd-purchase-line { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .fd-purchase-line.head { display:none; }
     .fd-2scope { grid-template-columns:1fr; }
     .fd-adjust-panel-summary, .fd-adjust-panel-list { height:auto; }
   }
@@ -378,6 +398,8 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
       <div class="fd-kpi-note">Estimasi nilai store request (harga katalog) dalam periode.</div>
     </div>
   </section>
+  <?php $this->load->view('dashboard/_upsell', ['upsell_analysis'=>$upsell_analysis??null]); ?>
+
   <!-- ===== ALERT: Defisit Stok Aktif ===== -->
   <?php if (!empty($activeDeficitRows)): ?>
   <?php
@@ -582,6 +604,7 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
   <!-- Reconcile Mismatch -->
   <?php
   $materialRecon = is_array($reconcileMismatch['material'] ?? null) ? $reconcileMismatch['material'] : [];
+  $warehouseRecon = is_array($reconcileMismatch['warehouse'] ?? null) ? $reconcileMismatch['warehouse'] : [];
   $componentRecon = is_array($reconcileMismatch['component'] ?? null) ? $reconcileMismatch['component'] : [];
   $reconCards = [
       [
@@ -591,6 +614,14 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
           'title' => 'Mismatch Stok Divisi',
           'desc' => 'Reconcile bahan baku per divisi dan lokasi.',
           'data' => $materialRecon,
+      ],
+      [
+          'key' => 'warehouse',
+          'icon' => 'ri-home-gear-line',
+          'kicker' => 'Bahan baku',
+          'title' => 'Mismatch Stok Gudang',
+          'desc' => 'Saldo stok Gudang dibandingkan dengan lot FIFO.',
+          'data' => $warehouseRecon,
       ],
       [
           'key' => 'component',
@@ -716,7 +747,7 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
     <div class="fd-sec-head">
       <div>
         <h2 class="fd-sec-title"><i class="ri-restaurant-2-line" style="color:#8f2d23"></i> Analisa &amp; Saran Produksi</h2>
-        <p class="fd-sec-sub">Mendeteksi base atau prepare yang kosong/kritis saat bahan resepnya masih tersedia banyak di lokasi formula yang sama.</p>
+        <p class="fd-sec-sub">Menampilkan component kosong/kritis jika minimal satu bahan resep cukup untuk satu batch; kekurangan bahan lain tetap dirinci.</p>
       </div>
       <a class="fd-production-btn" href="<?= site_url('dashboard/production-suggestions') ?>">
         Analisa lengkap <i class="ri-arrow-right-line"></i>
@@ -732,25 +763,26 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
 
     <?php if (empty($productionRows)): ?>
       <div class="fd-empty" style="padding:.65rem 0 .2rem">
-        Belum ada saran produksi. Component kosong/kritis akan muncul di sini bila ada bahan resep yang cukup untuk minimal dua batch pada lokasi formula yang sama.
+        Belum ada saran produksi yang memiliki bahan utama cukup untuk satu batch.
       </div>
     <?php else: ?>
       <div class="fd-tabs" id="productionSuggestionTabs" style="margin:.78rem 0 .65rem">
-        <button type="button" class="fd-tab on" data-production-suggestion-tab="ALL" aria-pressed="true">
-          Semua <span>(<?= count($productionRows) ?>)</span>
+        <button type="button" class="fd-tab on" data-production-suggestion-tab="ALL" data-production-suggestion-count="<?= $productionTotalRows ?>" aria-pressed="true">
+          Semua <span>(<?= $productionTotalRows ?>)</span>
         </button>
         <?php foreach ($productionSuggestionDivisions as $divisionKey => $divisionSummary): ?>
-          <button type="button" class="fd-tab" data-production-suggestion-tab="<?= htmlspecialchars((string)$divisionKey, ENT_QUOTES) ?>" aria-pressed="false">
+          <button type="button" class="fd-tab" data-production-suggestion-tab="<?= htmlspecialchars((string)$divisionKey, ENT_QUOTES) ?>" data-production-suggestion-count="<?= (int)$divisionSummary['count'] ?>" aria-pressed="false">
             <?= htmlspecialchars((string)$divisionSummary['label']) ?> <span>(<?= (int)$divisionSummary['count'] ?>)</span>
           </button>
         <?php endforeach; ?>
       </div>
       <div class="fd-production-list">
-        <?php foreach ($productionRows as $row): ?>
+        <?php $dashboardDivisionRowSeen = []; foreach ($productionRows as $productionRowIndex => $row): ?>
           <?php
           $isReady = (string)($row['production_state'] ?? '') === 'READY';
-          $piledIngredients = (array)($row['piled_ingredients'] ?? []);
-          $leadIngredient = $piledIngredients[0] ?? [];
+          $availableIngredients = (array)($row['available_ingredients'] ?? []);
+          $leadIngredient = $availableIngredients[0] ?? [];
+          $formulaIngredients = (array)($row['ingredients'] ?? []);
           $blockingIngredients = (array)($row['blocking_ingredients'] ?? []);
           $blockingNames = array_values(array_filter(array_map(static function (array $ingredient): string {
               return trim((string)($ingredient['name'] ?? ''));
@@ -758,11 +790,12 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
           $batchUrl = site_url('production/component-batches')
               . '?q=' . rawurlencode((string)($row['component_name'] ?? ''))
               . '&division_id=' . (int)($row['division_id'] ?? 0);
-           $formulaUrl = site_url('production/component-formulas/detail/' . (int)($row['component_id'] ?? 0));
            $divisionId = (int)($row['division_id'] ?? 0);
            $divisionTabKey = $divisionId > 0 ? 'division-' . $divisionId : 'division-other';
+           $divisionRowIndex = (int)($dashboardDivisionRowSeen[$divisionTabKey] ?? 0);
+           $dashboardDivisionRowSeen[$divisionTabKey] = $divisionRowIndex + 1;
            ?>
-          <article class="fd-production-row <?= $isReady ? 'ready' : 'waiting' ?>" data-production-suggestion-division="<?= htmlspecialchars($divisionTabKey, ENT_QUOTES) ?>">
+          <article class="fd-production-row <?= $isReady ? 'ready' : 'waiting' ?>" data-production-suggestion-division="<?= htmlspecialchars($divisionTabKey, ENT_QUOTES) ?>" data-production-global-index="<?= (int)$productionRowIndex ?>" data-production-division-index="<?= $divisionRowIndex ?>" <?= $productionRowIndex >= 8 ? 'hidden' : '' ?>>
             <div>
               <span class="fd-production-kicker <?= (string)($row['stock_state'] ?? '') === 'EMPTY' ? 'empty' : '' ?>">
                 <?= htmlspecialchars((string)($row['component_type'] ?? 'COMPONENT')) ?>
@@ -778,11 +811,11 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
 
             <div>
               <div class="fd-production-ingredient">
-                Bahan tersedia: <?= htmlspecialchars((string)($leadIngredient['name'] ?? '-')) ?>
+                Bahan utama tersedia: <?= htmlspecialchars((string)($leadIngredient['name'] ?? '-')) ?>
                 <small>
                   <?= $formatProductionQty($leadIngredient['stock_qty'] ?? 0) ?> <?= htmlspecialchars((string)($leadIngredient['uom_code'] ?? '')) ?> tersedia
                   &middot; cukup sampai <?= number_format((int)($leadIngredient['available_batches'] ?? 0), 0, ',', '.') ?> batch
-                  <?php if (count($piledIngredients) > 1): ?> &middot; +<?= count($piledIngredients) - 1 ?> bahan lain<?php endif; ?>
+                  <?php if (count($availableIngredients) > 1): ?> &middot; +<?= count($availableIngredients) - 1 ?> bahan resep lain tersedia<?php endif; ?>
                 </small>
               </div>
             </div>
@@ -793,20 +826,89 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
                 <span>Semua bahan resep tersedia. Kapasitas bahan saat ini sampai <?= number_format((int)($row['max_possible_batches'] ?? 0), 0, ',', '.') ?> batch.</span>
               <?php else: ?>
                 <strong>Belum siap diproses</strong>
-                <span>Bahan menumpuk, tetapi masih menunggu <?= htmlspecialchars(implode(', ', array_slice($blockingNames, 0, 2)) ?: 'bahan pendukung') ?>.</span>
+                <span>Bisa dianalisa untuk produksi, tetapi masih menunggu <?= htmlspecialchars(implode(', ', array_slice($blockingNames, 0, 2)) ?: 'bahan pendukung') ?>.</span>
               <?php endif; ?>
             </div>
 
             <div class="fd-production-actions">
-              <a class="fd-production-btn" href="<?= htmlspecialchars($formulaUrl) ?>">Formula</a>
+              <span class="fd-production-meta">Target pemulihan: <?= number_format((int)($row['target_batches'] ?? 1), 0, ',', '.') ?> batch</span>
               <a class="fd-production-btn" href="<?= htmlspecialchars($batchUrl) ?>">Batch</a>
             </div>
+            <details class="fd-production-details">
+              <summary>Lihat formula, stok, dan status tiap bahan (<?= count($formulaIngredients) ?> baris)</summary>
+              <div class="fd-formula-grid">
+                <?php foreach ($formulaIngredients as $ingredient): ?>
+                  <?php
+                  $ingredientType = strtoupper((string)($ingredient['line_type'] ?? ''));
+                  $ingredientShort = !$ingredient['config_valid'] || (int)($ingredient['available_batches'] ?? 0) < (int)($row['target_batches'] ?? 1);
+                  $ingredientClass = !$ingredient['config_valid'] ? 'missing' : ($ingredientShort ? 'warn' : 'ok');
+                  if (!$ingredient['config_valid']) {
+                      $ingredientState = 'Mapping perlu dicek';
+                  } elseif ($ingredientShort && $ingredientType === 'MATERIAL') {
+                      $ingredientState = 'Perlu beli ' . $formatProductionQty($ingredient['shortage_qty'] ?? 0) . ' ' . (string)($ingredient['uom_code'] ?? '');
+                  } elseif ($ingredientShort) {
+                      $ingredientState = 'Perlu produksi component';
+                  } else {
+                      $ingredientState = 'Cukup untuk target';
+                  }
+                  ?>
+                  <div class="fd-formula-line">
+                    <div>
+                      <strong><?= htmlspecialchars((string)($ingredient['name'] ?? '-')) ?></strong>
+                      <small><?= $ingredientType === 'MATERIAL' ? 'Bahan baku' : 'Component pendukung' ?> · perlu <?= $formatProductionQty($ingredient['required_qty'] ?? 0) ?> <?= htmlspecialchars((string)($ingredient['uom_code'] ?? '')) ?> untuk <?= (int)($row['target_batches'] ?? 1) ?> batch</small>
+                      <small>Stok <?= $formatProductionQty($ingredient['stock_qty'] ?? 0) ?> <?= htmlspecialchars((string)($ingredient['uom_code'] ?? '')) ?> · kapasitas <?= number_format((int)($ingredient['available_batches'] ?? 0), 0, ',', '.') ?> batch</small>
+                    </div>
+                    <span class="fd-formula-state <?= $ingredientClass ?>"><?= htmlspecialchars(trim($ingredientState)) ?></span>
+                  </div>
+                <?php endforeach; ?>
+              </div>
+            </details>
           </article>
         <?php endforeach; ?>
       </div>
-      <?php if ($productionTotalRows > count($productionRows)): ?>
-        <div class="fd-production-meta" style="margin-top:.65rem">Menampilkan <?= count($productionRows) ?> dari <?= $productionTotalRows ?> saran. Buka Analisa lengkap untuk melihat semuanya.</div>
+      <?php if ($productionTotalRows > 8): ?>
+        <div class="fd-production-meta" id="productionSuggestionLimitNotice" style="margin-top:.65rem">Menampilkan <?= min(8, $productionTotalRows) ?> dari <?= $productionTotalRows ?> saran. Pilih tab divisi untuk melihat seluruh saran divisi tersebut, atau buka Analisa lengkap.</div>
       <?php endif; ?>
+    <?php endif; ?>
+  </section>
+
+  <!-- Raw-material purchase suggestions derived from critical active components and their recipes -->
+  <section class="fd-card p-3">
+    <?php
+    $purchaseSuggestionRows = (array)($componentProductionSuggestions['purchase_rows'] ?? []);
+    ?>
+    <div class="fd-sec-head">
+      <div>
+        <h2 class="fd-sec-title"><i class="ri-shopping-basket-2-line" style="color:#a66a0b"></i> Saran Purchase</h2>
+        <p class="fd-sec-sub">Bahan baku yang kurang untuk memulihkan component aktif yang stoknya kritis/kosong, beserta produk aktif yang terdampak pada penjualan. Bukan draft PO otomatis.</p>
+      </div>
+      <div class="d-flex gap-2 flex-wrap">
+        <span class="fd-pill"><?= count($purchaseSuggestionRows) ?> bahan baku perlu dicek</span>
+      </div>
+    </div>
+    <?php if (empty($purchaseSuggestionRows)): ?>
+      <div class="fd-empty">Tidak ada bahan baku yang teridentifikasi kurang dari formula component aktif yang stoknya kritis/kosong.</div>
+    <?php else: ?>
+      <div class="fd-purchase-list">
+        <?php foreach ($purchaseSuggestionRows as $purchaseSuggestionRow): ?>
+          <?php
+          $purchaseAffectedComponents = (array)($purchaseSuggestionRow['affected_components'] ?? []);
+          $purchaseAffectedProducts = (array)($purchaseSuggestionRow['affected_products'] ?? []);
+          $purchaseIsEmpty = ($purchaseSuggestionRow['stock_state'] ?? '') === 'EMPTY';
+          ?>
+          <details class="fd-purchase-row">
+            <summary>
+              <span><?= htmlspecialchars((string)($purchaseSuggestionRow['material_name'] ?? '-')) ?> <small>· <?= htmlspecialchars((string)($purchaseSuggestionRow['division_name'] ?? '-')) ?> / <?= htmlspecialchars((string)($purchaseSuggestionRow['location_type'] ?? '-')) ?></small></span>
+              <span><small>Stok <?= $formatProductionQty($purchaseSuggestionRow['stock_qty'] ?? 0) ?> <?= htmlspecialchars((string)($purchaseSuggestionRow['uom_code'] ?? '')) ?> · estimasi kurang <?= $formatProductionQty($purchaseSuggestionRow['shortage_qty'] ?? 0) ?> <?= htmlspecialchars((string)($purchaseSuggestionRow['uom_code'] ?? '')) ?><?= $purchaseIsEmpty ? ' · KOSONG' : '' ?></small> <i class="ri-arrow-down-s-line"></i></span>
+            </summary>
+            <div class="fd-purchase-lines">
+              <div class="fd-purchase-line"><span><strong><?= $purchaseAffectedComponents ? 'Component aktif kritis/kosong' : 'Sumber kebutuhan' ?></strong><small class="d-block text-muted"><?= $purchaseAffectedComponents ? 'Kebutuhan untuk mengembalikan minimal satu batch' : 'Bahan baku langsung pada resep produk POS kritis' ?></small></span><span class="text-warning fw-bold"><?= htmlspecialchars(implode(', ', $purchaseAffectedComponents) ?: 'Resep produk POS langsung') ?></span></div>
+              <div class="fd-purchase-line"><span><strong>Produk aktif terdampak</strong><small class="d-block text-muted">Produk yang resepnya memakai component tersebut</small></span><span><?= htmlspecialchars(implode(', ', $purchaseAffectedProducts) ?: 'Tidak terhubung ke resep produk aktif') ?></span></div>
+              <div class="fd-production-meta">Estimasi kekurangan dijumlahkan dari formula component yang kritis pada divisi/lokasi terkait. Validasi satuan dan stok fisik sebelum membuat PO.</div>
+            </div>
+          </details>
+        <?php endforeach; ?>
+      </div>
     <?php endif; ?>
   </section>
 
@@ -817,6 +919,7 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
     $out  = (int)($summ['out']       ?? 0);
     $lim  = (int)($summ['limited']   ?? 0);
     $avl  = (int)($summ['available'] ?? 0);
+    $critical = (int)($summ['critical'] ?? 0);
     $tot  = (int)($summ['total']     ?? 0);
     ?>
     <div class="fd-sec-head">
@@ -829,6 +932,7 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
     <div class="fd-prod-summ">
       <div class="fd-prod-summ-card"><div class="fd-prod-summ-val red"><?= $out ?></div><div class="fd-prod-summ-lbl">Habis (OUT)</div></div>
       <div class="fd-prod-summ-card"><div class="fd-prod-summ-val orange"><?= $lim ?></div><div class="fd-prod-summ-lbl">Terbatas (LIMITED)</div></div>
+      <div class="fd-prod-summ-card"><div class="fd-prod-summ-val orange"><?= $critical ?></div><div class="fd-prod-summ-lbl">Di bawah stok minimum</div></div>
       <div class="fd-prod-summ-card"><div class="fd-prod-summ-val"><?= $tot ?></div><div class="fd-prod-summ-lbl">Total Dipantau</div></div>
       <div class="fd-prod-summ-card"><div class="fd-prod-summ-val green"><?= $avl ?></div><div class="fd-prod-summ-lbl">Aman</div></div>
     </div>
@@ -905,6 +1009,8 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
             <?php
             $status     = strtoupper((string)($pr['availability_status'] ?? 'AVAILABLE'));
             $qty        = (float)($pr['qty'] ?? 0);
+            $minStock   = max(0.0, (float)($pr['min_stock'] ?? 0));
+            $stockLevelStatus = strtoupper((string)($pr['stock_level_status'] ?? 'NORMAL'));
             $qtyFloor   = floor($qty);
             $bn         = (string)($pr['bottleneck_name_snapshot'] ?? '');
             $isDirty    = !empty($pr['is_dirty']);
@@ -913,12 +1019,13 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
             $catName    = (string)($pr['category_name'] ?? '');
             ?>
             <div class="fd-prod-row" data-category="<?= htmlspecialchars($catName, ENT_QUOTES) ?>" style="margin-bottom:.5rem">
-              <div class="fd-prod-head" data-pid="<?= (int)($pr['product_id'] ?? 0) ?>" onclick="fdToggleRecipe(this)">
+              <?php $recipeRowId = (int)($pr['product_id'] ?? 0); ?>
+              <div class="fd-prod-head" data-pid="<?= (int)($pr['product_id'] ?? 0) ?>" data-row-id="<?= htmlspecialchars($recipeRowId, ENT_QUOTES) ?>" onclick="fdToggleRecipe(this)">
                 <div>
                   <div class="fd-prod-name"><?= htmlspecialchars((string)($pr['product_name'] ?? '-')) ?></div>
                   <div class="fd-prod-meta">
                     <?php if ($catName !== ''): ?><span style="font-size:.73rem;color:#a06050;font-weight:700"><?= htmlspecialchars($catName) ?></span><?= $bn !== '' ? ' · ' : '' ?><?php endif; ?>
-                    <?= $bn !== '' ? 'Bottleneck: <strong>' . htmlspecialchars($bn) . '</strong> · ' : '' ?>Klik untuk lihat resep<?= $isDirty ? ' · <em>Cache lama</em>' : '' ?>
+                    <?= $bn !== '' ? 'Bottleneck: <strong>' . htmlspecialchars($bn) . '</strong> · ' : '' ?><?= $minStock > 0 ? 'Min: ' . number_format($minStock, 2, ',', '.') . ' ' . htmlspecialchars((string)($pr['uom_code'] ?? '')) . ' · ' : '' ?>Klik untuk lihat resep<?= $isDirty ? ' · <em>Cache lama</em>' : '' ?>
                   </div>
                 </div>
                 <div class="fd-prod-right">
@@ -927,10 +1034,11 @@ $criticalLocations = array_keys(array_diff_key($criticalByDivision, ['ALL' => tr
                     <div class="fd-prod-uom"><?= htmlspecialchars((string)($pr['uom_code'] ?? '')) ?></div>
                   </div>
                   <span class="fd-pill <?= $pillClass ?>"><?= $statusLabel ?></span>
+                  <?php if ($stockLevelStatus === 'CRITICAL'): ?><span class="fd-pill kritis">DI BAWAH MIN</span><?php endif; ?>
                   <i class="ri-arrow-down-s-line" style="color:#8b7772"></i>
                 </div>
               </div>
-              <div class="fd-prod-body" id="recipe-<?= (int)($pr['product_id'] ?? 0) ?>">
+              <div class="fd-prod-body" id="recipe-<?= htmlspecialchars($recipeRowId, ENT_QUOTES) ?>">
                 <div class="fd-item-meta">Memuat resep...</div>
               </div>
             </div>
@@ -1866,7 +1974,7 @@ window.addEventListener('load', function () {
   }
   window.fdToggleRecipe = function (head) {
     const pid = head.dataset.pid;
-    const body = document.getElementById('recipe-' + pid);
+    const body = document.getElementById('recipe-' + (head.dataset.rowId || pid));
     if (!body) return;
     const isOpen = body.classList.contains('open');
     if (isOpen) { body.classList.remove('open'); return; }
@@ -2231,9 +2339,18 @@ window.addEventListener('load', function () {
           tab.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         });
         productionSuggestionRows.forEach(function (row) {
-          row.hidden = selectedDivision !== 'ALL'
-            && row.dataset.productionSuggestionDivision !== selectedDivision;
+          const inSelectedDivision = selectedDivision === 'ALL'
+            || row.dataset.productionSuggestionDivision === selectedDivision;
+          const globalIndex = Number(row.dataset.productionGlobalIndex || 0);
+          row.hidden = !inSelectedDivision || (selectedDivision === 'ALL' && globalIndex >= 8);
         });
+        const notice = document.getElementById('productionSuggestionLimitNotice');
+        if (notice) {
+          const total = Number(button.dataset.productionSuggestionCount || 0);
+          notice.textContent = selectedDivision === 'ALL'
+            ? `Menampilkan ${Math.min(8, total)} dari ${total} saran. Pilih tab divisi untuk melihat seluruh saran divisi tersebut.`
+            : `Menampilkan seluruh ${total} saran pada tab divisi ini.`;
+        }
       });
     });
   }

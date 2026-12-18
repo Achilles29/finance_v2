@@ -141,8 +141,9 @@ class Finance_insight_model extends CI_Model
     }
     public function adjustment_permission(int $id): ?string
     {
-        $row=$this->rows('SELECT ref_module,settlement_control_id FROM fin_account_mutation_log WHERE id=?',[$id])[0]??[];
+        $row=$this->rows('SELECT ref_module,ref_table,settlement_control_id FROM fin_account_mutation_log WHERE id=?',[$id])[0]??[];
         if (empty($row['settlement_control_id'])) return null;
+        if ($row['ref_table']==='fin_mutation_reconciliation') return 'finance.mutation_reconciliation.index';
         return ['FINANCE'=>'purchase.order.index','FINANCE_RECON'=>'finance.cash_reconciliation.index','REVENUE_RECON'=>'finance.revenue_reconciliation.index'][$row['ref_module']]??null;
     }
     /** Only reverse a linked manual adjustment, never POS/payments/transfers. */

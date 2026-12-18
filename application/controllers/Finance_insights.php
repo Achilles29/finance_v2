@@ -97,7 +97,7 @@ class Finance_insights extends MY_Controller
     public function lookup($kind='settlements')
     {
         if ($kind==='settlements' || $kind==='charges') {
-            $allowed=false;foreach([self::PAGE,'purchase.order.index','finance.cash_reconciliation.index','finance.revenue_reconciliation.index'] as $page) if($this->can($page,'view'))$allowed=true;
+            $allowed=false;foreach([self::PAGE,'purchase.order.index','finance.cash_reconciliation.index','finance.revenue_reconciliation.index','finance.mutation_reconciliation.index'] as $page) if($this->can($page,'view'))$allowed=true;
             if (!$allowed) { $this->json(['ok'=>false,'message'=>'Tidak memiliki hak melihat.'],403);return; }
         } else $this->require_permission(self::PAGE,'view');
         try {

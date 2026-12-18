@@ -52,9 +52,20 @@ $mutationCsrf = (string)($wa_template_group_mutation_csrf ?? '');
       <p class="text-muted mb-0 small">Mapping grup WhatsApp untuk pengiriman pesan terjadwal dan otomatis.</p>
     </div>
     <?php if ($canCreate): ?>
-    <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modal-group">
-      <i class="ri ri-add-line me-1"></i>Tambah Grup
-    </button>
+    <div class="d-flex gap-2">
+      <form method="post" action="<?= site_url('wa/group') ?>" class="d-inline">
+        <?php if ($mutationCsrf !== ''): ?>
+        <input type="hidden" name="wa_template_group_mutation_csrf" value="<?= html_escape($mutationCsrf) ?>">
+        <?php endif; ?>
+        <input type="hidden" name="action" value="sync_bot_group">
+        <button class="btn btn-outline-primary btn-sm" type="submit">
+          <i class="ri ri-refresh-line me-1"></i>Sinkronkan Grup Bot
+        </button>
+      </form>
+      <button class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modal-group">
+        <i class="ri ri-add-line me-1"></i>Tambah Grup
+      </button>
+    </div>
     <?php endif; ?>
   </div>
 
@@ -91,6 +102,12 @@ $mutationCsrf = (string)($wa_template_group_mutation_csrf ?? '');
           <?php if ($grp['notes']): ?>
           <div class="text-muted small mt-1"><?= html_escape($grp['notes']) ?></div>
           <?php endif; ?>
+          <div class="small mt-2">
+            <span class="text-muted me-1">Balas request bot:</span>
+            <span class="badge <?= (int)($grp['allow_commands'] ?? 0) === 1 ? 'bg-success' : 'bg-secondary' ?>">
+              <?= (int)($grp['allow_commands'] ?? 0) === 1 ? 'Aktif' : 'Nonaktif' ?>
+            </span>
+          </div>
           <?php if ($grp['last_sent_at']): ?>
           <div class="text-muted small mt-1">Terakhir kirim: <?= html_escape($grp['last_sent_at']) ?></div>
           <?php endif; ?>
@@ -187,6 +204,11 @@ $mutationCsrf = (string)($wa_template_group_mutation_csrf ?? '');
             <label class="form-label fw-semibold">Catatan</label>
             <textarea name="notes" id="grp-notes" class="form-control" rows="2"></textarea>
           </div>
+          <div class="form-check form-switch border rounded-3 p-3 ps-5">
+            <input type="checkbox" class="form-check-input" role="switch" name="allow_commands" id="grp-allow-commands" value="1" checked>
+            <label class="form-check-label fw-semibold" for="grp-allow-commands">Layani request laporan di grup</label>
+            <div class="form-text">Jika dimatikan, bot tidak membalas command seperti “omzet” atau “menu”. Pengiriman terjadwal dan notifikasi tetap mengikuti status grup serta pengaturannya.</div>
+          </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Batal</button>
@@ -249,6 +271,7 @@ function editGroup(grp) {
   document.getElementById('grp-jid').value = grp.group_jid || '';
   document.getElementById('grp-purpose').value = grp.purpose || '';
   document.getElementById('grp-notes').value = grp.notes || '';
+  document.getElementById('grp-allow-commands').checked = Number(grp.allow_commands || 0) === 1;
   new bootstrap.Modal(document.getElementById('modal-group')).show();
 }
 

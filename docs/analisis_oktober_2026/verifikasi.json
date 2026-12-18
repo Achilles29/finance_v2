@@ -1,0 +1,17 @@
+{
+  "snapshot_utama": "2026-11-01T06:27:57+07:00",
+  "generated_at": "2026-10-31T23:32:35.461Z",
+  "checks": "PASS: revenue, product HPP, channel billing, shrinkage buckets, documented September HPP difference",
+  "rows": {
+    "produk_september_vs_oktober.csv": 245,
+    "harga_beli_pembanding.csv": 146,
+    "aliran_bahan_component.csv": 747,
+    "efisiensi_divisi.csv": 10,
+    "kandidat_profil_tanpa_pengeluaran_oktober.csv": 74,
+    "saldo_profil_bulanan.csv": 1242,
+    "penerimaan_pembelian.csv": 670,
+    "penjualan_kanal_sebelum_refund.csv": 13,
+    "penjualan_harian_sebelum_refund.csv": 61,
+    "kpi_bulanan.csv": 2
+  }
+}

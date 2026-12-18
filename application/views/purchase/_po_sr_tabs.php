@@ -13,6 +13,8 @@ $poSrTabs = [
   ['key' => 'receipt-purchase', 'label' => 'Receipt Purchase', 'hint' => 'Inbound', 'url' => site_url('purchase/receipt')],
   ['key' => 'reclassify-profile', 'label' => 'Reclassify Profile', 'hint' => 'Cleanup', 'url' => site_url('purchase/reclassify-profile-domain')],
   ['key' => 'price-history', 'label' => 'Riwayat Harga', 'hint' => 'Tren Item', 'url' => site_url('purchase/item-price-history')],
+  ['key' => 'price-monitor', 'label' => 'Pantau Perubahan Harga', 'hint' => 'Banding Purchase', 'url' => site_url('purchase/item-price-monitor')],
+  ['key' => 'purchase-database', 'label' => 'Database Purchase', 'hint' => 'Vendor & Online', 'url' => site_url('purchase/database'), 'page' => 'purchase.material.purchase_database.index'],
 ];
 ?>
 

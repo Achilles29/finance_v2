@@ -28,15 +28,28 @@ $check(strpos($model, "FROM pur_purchase_order_line pol") !== false && strpos($m
 $check(strpos($model, 'receipt_line.purchase_order_line_id = pol.id') !== false && strpos($model, "receipt.status = 'POSTED'") !== false, 'a posted receipt suppresses its matching paid PO row to prevent duplicate history');
 $check(strpos($model, "'LEGACY_LEDGER' AS source_type") !== false && strpos($model, 'AND l.receipt_line_id IS NULL') !== false, 'legacy ledger remains a non-duplicating fallback only');
 $check(strpos($model, 'LIMIT {$limit}') !== false && strpos($model, 'min(200, max(5, $limit))') !== false, 'reader enforces a bounded result size');
+$check(strpos($model, 'public function list_purchase_price_comparisons(array $filters = []): array') !== false && strpos($model, 'array_slice($history, 1, 5)') !== false && strpos($model, "'price_basis'] = \$isMaterial ? 'HPP / satuan isi' : 'Harga / satuan beli'") !== false, 'comparison monitor uses up to five prior purchases and distinct material/non-material price bases');
+$check(strpos($model, "COALESCE(i.is_material,0)=1") !== false && strpos($model, "COALESCE(i.is_material,0)=0") !== false, 'comparison basis follows the explicit master is_material flag');
+$check(strpos($model, "'change_status'] = !\$validBasis") !== false && strpos($model, "'DRASTIC'") !== false && strpos($model, "'ATTENTION'") !== false, 'missing conversion is not treated as HPP and thresholds distinguish attention from drastic increases');
+$check(strpos($model, 'v.vendor_name AS vendor_name') !== false && strpos($model, "'PURCHASE_RECEIPT' AS source_type") !== false, 'history includes vendor attribution for posted receipts');
 $check(strpos($view, 'r.source_type === \'PURCHASE_RECEIPT\'') !== false && strpos($view, "r.source_type === 'PAID_PURCHASE_ORDER'") !== false && strpos($view, '<th>Sumber</th>') !== false, 'UI identifies receipt, paid PO, and legacy-ledger rows');
 $check(
     strpos($view, 'id="iph-state"') !== false
         && strpos($view, 'id="iph-retry-btn"') !== false
         && strpos($view, 'id="iph-load-more-btn"') !== false
         && strpos($view, 'AbortController') !== false
-        && strpos($view, "'&offset=' + offset") !== false,
+        && strpos($view, 'offset: String(offset)') !== false,
     'responsive UI has clear initial/loading/empty/error states, retry, and guarded load-more pagination'
 );
+$routes = (string)file_get_contents($root . '/application/config/routes.php');
+$check(strpos($routes, "purchase/item-price-search'") !== false && strpos($view, "site_url('purchase/item-price-search')") !== false && strpos($view, "site_url('purchase/item-price-history/data')") !== false && strpos($view, "event.key === 'Enter'") !== false && strpos($view, 'searchItems[Math.max(0, activeSearchIndex)]') !== false && strpos($view, 'new AbortController()') !== false && strpos($view, 'requestId !== searchRequestSerial') !== false && strpos($view, 'json.message') !== false, 'search supports Enter and keyboard selection, explicit endpoints, and actionable API errors');
+$check(strpos($controller, '(int)$this->input->get(\'item_id\', true)') !== false && strpos((string)file_get_contents($root . '/application/views/purchase/price_monitor_index.php'), '\'?item_id=\' . (int)$row[\'id\']') !== false, 'monitor history links preselect the item through an explicit query parameter');
+$monitorView = (string)file_get_contents($root . '/application/views/purchase/price_monitor_index.php');
+$notifications = (string)file_get_contents($root . '/application/libraries/Module_notification.php');
+$notificationModel = (string)file_get_contents($root . '/application/models/Module_notification_model.php');
+$featureAccess = (string)file_get_contents($root . '/application/config/feature_access.php');
+$check(strpos($monitorView, 'HPP per satuan isi') !== false && strpos($monitorView, 'harga per satuan beli') !== false && strpos($monitorView, 'average_previous_5') !== false, 'monitor UI labels material HPP separately from non-material purchase price');
+$check(strpos($notifications, "'PURCHASE_PRICE_SPIKE'") !== false && strpos($notificationModel, "'PURCHASE_PRICE_SPIKE'") !== false && strpos($featureAccess, 'price_monitor_index') !== false, 'price-spike notification and monitor route are registered in settings and access matrix');
 
 if ($failures !== []) {
     fwrite(STDERR, count($failures) . " purchase item-price-history check(s) failed.\n");

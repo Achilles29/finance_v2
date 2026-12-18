@@ -283,7 +283,7 @@ $renderReadonlyValue = static function ($value, string $type): string {
             $name = $f['name'];
             $label = $f['label'];
             $type = $f['type'] ?? 'text';
-            $val = $current($name, $type === 'checkbox' ? 1 : '');
+            $val = $current($name, $type === 'checkbox' ? 1 : ($f['default'] ?? ''));
             $isReadonly = !empty($f['readonly']);
             if ($name === 'variable_cost_mode' && in_array($entity, ['product', 'component'], true) && (string)$val === '') {
                 $val = 'DEFAULT';

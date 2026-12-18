@@ -4,6 +4,15 @@ $cfg        = $cfg        ?? [];
 $menus      = $menus      ?? [];
 $available_products = $available_products ?? [];
 $product_categories = $product_categories ?? [];
+$roastery_products = $roastery_products ?? [];
+$roastery_table_ready = $roastery_table_ready ?? false;
+$roastery_weights_ready = $roastery_weights_ready ?? false;
+$roastery_orders_ready = $roastery_orders_ready ?? false;
+$roastery_checkout_enabled = $roastery_checkout_enabled ?? false;
+$roastery_orders = $roastery_orders ?? [];
+$can_manage_rajaongkir = $can_manage_rajaongkir ?? false;
+$rajaongkir_settings = $rajaongkir_settings ?? [];
+$rajaongkir_couriers = $rajaongkir_couriers ?? [];
 $galleries  = $galleries  ?? [];
 $embeds     = $embeds     ?? [];
 $links      = $links      ?? [];
@@ -80,6 +89,19 @@ function lp_badge(int $active): string {
       <span class="badge bg-secondary ms-1"><?= count($menus) ?></span>
     </a>
   </li>
+  <li class="nav-item">
+    <a class="nav-link <?= $tab === 'roastery' ? 'active' : '' ?>" href="<?= $baseUrl ?>?tab=roastery">
+      <i class="ri ri-cup-line me-1"></i>Roastery
+    </a>
+  </li>
+  <li class="nav-item"><a class="nav-link <?= $tab === 'roastery-orders' ? 'active' : '' ?>" href="<?= $baseUrl ?>?tab=roastery-orders"><i class="ri ri-shopping-bag-line me-1"></i>Pesanan Roastery</a></li>
+  <?php if ($can_manage_rajaongkir): ?>
+  <li class="nav-item">
+    <a class="nav-link <?= $tab === 'rajaongkir' ? 'active' : '' ?>" href="<?= $baseUrl ?>?tab=rajaongkir">
+      <i class="ri ri-truck-line me-1"></i>RajaOngkir
+    </a>
+  </li>
+  <?php endif; ?>
   <li class="nav-item">
     <a class="nav-link <?= $tab === 'gallery' ? 'active' : '' ?>" href="<?= $baseUrl ?>?tab=gallery">
       <i class="ri ri-image-2-line me-1"></i>Gallery
@@ -273,8 +295,9 @@ function lp_badge(int $active): string {
               <input type="number" name="menu_limit" class="form-control form-control-sm" min="4" max="20" value="<?= (int)($cfg['menu_limit'] ?? 8) ?>">
             </div>
             <div class="col-6">
-              <label class="form-label mb-1 small">Top Best Seller</label>
-              <input type="number" name="menu_best_seller_top" class="form-control form-control-sm" min="1" max="10" value="<?= (int)($cfg['menu_best_seller_top'] ?? 3) ?>">
+              <label class="form-label mb-1 small">Urutan Produk</label>
+              <div class="form-control form-control-sm bg-light">Acak</div>
+              <input type="hidden" name="menu_best_seller_top" value="<?= (int)($cfg['menu_best_seller_top'] ?? 3) ?>">
             </div>
           </div>
           <div class="mb-3">
@@ -286,7 +309,7 @@ function lp_badge(int $active): string {
                 </option>
               <?php endforeach; ?>
             </select>
-            <div class="form-text">Kosongkan pilihan untuk menampilkan semua kategori.</div>
+            <div class="form-text">Kosongkan untuk semua kategori Coffee Shop. Produk Roastery ditampilkan di bagian terpisah.</div>
           </div>
           <hr class="my-2">
           <div class="mb-3">
@@ -332,7 +355,7 @@ function lp_badge(int $active): string {
   <i class="ri ri-database-2-line mt-1"></i>
   <div class="small">
     <strong>Sumber tunggal: mst_product.</strong>
-    Landing menampilkan maksimal <?= (int)($cfg['menu_limit'] ?? 8) ?> produk dan mengurutkannya dari penjualan 90 hari. Perubahan nama, harga, foto, atau deskripsi dilakukan di Master Produk dan langsung ikut tampil.
+    Landing memilih secara acak maksimal <?= (int)($cfg['menu_limit'] ?? 8) ?> produk aktif yang memiliki foto. Perubahan nama, harga, foto, atau deskripsi dilakukan di Master Produk dan langsung ikut tampil.
   </div>
 </div>
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-3 gap-2">
@@ -397,6 +420,81 @@ function lp_badge(int $active): string {
     </table>
   </div>
 </div>
+
+<!-- ═══════════════════ TAB ROASTERY ═══════════════════ -->
+<?php elseif ($tab === 'roastery'): ?>
+<?php if (!$roastery_table_ready): ?>
+<div class="alert alert-warning">Tabel kategori Roastery belum tersedia. Jalankan migrasi <code>2026-12-04a_landing_roastery_categories.sql</code>.</div>
+<?php else: ?>
+<div class="alert alert-info small">Daftar berasal langsung dari produk divisi <strong>ROASTERY</strong>. Centang satu atau beberapa kategori untuk filter toko, lalu simpan per produk atau sekaligus. Nama, foto, harga, status aktif, dan <code>show_landing</code> tetap mengikuti Master Produk. Produk aktif yang ditandai tampil akan muncul pada tab Semua, termasuk yang belum dikategorikan. Kategori awal mengikuti aturan sebelumnya dan perlu diperiksa.</div>
+<?php if (!$roastery_weights_ready): ?><div class="alert alert-warning">Pengaturan berat belum tersedia. Jalankan migrasi <code>2026-12-04b_roastery_shipping_weight.sql</code>.</div><?php else: ?><p class="small text-muted">Isi berat kirim per unit dalam gram, termasuk kemasan. Kosongkan jika belum diketahui; ongkir tidak boleh dihitung dari perkiraan.</p><?php endif; ?>
+<?php if ($roastery_products): ?><div class="d-flex justify-content-end mb-3"><button type="button" class="btn btn-primary" id="roasterySaveAll">Simpan semua</button></div><?php endif; ?>
+<div class="card border-0 shadow-sm"><div class="table-responsive"><table class="table table-hover align-middle mb-0">
+  <thead class="table-light"><tr><th>Produk</th><th>Kategori Master</th><th>Status</th><th>Filter Coffee</th><th>Espresso Based</th><th>Coffee Tools</th><th>Berat kirim (g)</th><th>Aksi</th></tr></thead>
+  <tbody>
+  <?php if (!$roastery_products): ?><tr><td colspan="8" class="text-center text-muted py-4">Belum ada produk divisi Roastery.</td></tr><?php endif; ?>
+  <?php foreach ($roastery_products as $product): $selected = array_filter(explode(',', (string)($product['shop_categories'] ?? ''))); ?>
+    <tr data-roastery-row="<?= (int)$product['id'] ?>">
+      <td><div class="d-flex align-items-center gap-2"><?= lp_img((string)($product['photo_path'] ?? ''), (string)$product['product_name'], 'width:48px;height:48px;object-fit:cover;border-radius:8px') ?><div><strong><?= html_escape($product['product_name']) ?></strong><div class="small text-muted"><?= html_escape($product['product_code']) ?> &middot; Rp <?= number_format((float)$product['selling_price'], 0, ',', '.') ?></div></div></div></td>
+      <td><?= html_escape($product['product_category'] ?? '-') ?></td>
+      <td><span class="badge <?= (int)$product['is_active'] ? 'bg-success' : 'bg-secondary' ?>"><?= (int)$product['is_active'] ? 'Aktif' : 'Nonaktif' ?></span><br><small class="text-muted"><?= (int)$product['show_landing'] ? 'Tampil di landing' : 'Tidak ditampilkan' ?></small></td>
+      <?php foreach (['filter' => 'Filter Coffee', 'espresso' => 'Espresso Based', 'tools' => 'Coffee Tools'] as $code => $label): ?>
+      <td><input class="form-check-input" type="checkbox" value="<?= $code ?>" aria-label="<?= html_escape($label . ' - ' . $product['product_name']) ?>" <?= in_array($code, $selected, true) ? 'checked' : '' ?>></td>
+      <?php endforeach; ?>
+      <td><input class="form-control form-control-sm" style="min-width:90px" type="number" data-shipping-weight min="1" max="100000" step="1" inputmode="numeric" aria-label="Berat kirim <?= html_escape($product['product_name']) ?> dalam gram" value="<?= (int)($product['weight_grams'] ?? 0) ?: '' ?>" placeholder="Belum diisi" <?= !$roastery_weights_ready ? 'disabled' : '' ?>></td>
+      <td><button type="button" class="btn btn-sm btn-outline-primary" data-roastery-save="<?= (int)$product['id'] ?>">Simpan</button></td>
+    </tr>
+  <?php endforeach; ?>
+  </tbody>
+</table></div></div>
+<?php endif; ?>
+
+<?php elseif ($tab === 'roastery-orders'): ?>
+<?php if (!$roastery_orders_ready): ?><div class="alert alert-warning">Tabel pesanan Roastery belum tersedia.</div><?php else: ?>
+<?php if (!$roastery_checkout_enabled): ?><div class="alert alert-warning small">Checkout QRIS Roastery belum aktif. Pesanan belum dapat dibuat melalui toko.</div><?php endif; ?>
+<div class="alert alert-info small">Pesanan Roastery ditampilkan terpisah dari online food. Proses pesanan setelah pembayaran QRIS diterima.</div>
+<?php if (!$roastery_orders): ?><div class="card border-0 shadow-sm p-4 text-muted">Belum ada pesanan Roastery.</div><?php endif; ?>
+<?php foreach ($roastery_orders as $order): ?>
+<div class="card border-0 shadow-sm mb-3" data-roastery-order="<?= (int)$order['id'] ?>"><div class="card-body">
+  <div class="d-flex justify-content-between flex-wrap gap-2"><div><strong><?= html_escape($order['order_no']) ?></strong> <small class="text-muted"><?= html_escape($order['created_at']) ?></small></div><div><span class="badge <?= $order['payment_status'] === 'PAID' ? 'bg-success' : 'bg-secondary' ?>"><?= html_escape($order['payment_status']) ?></span> <span class="badge bg-light text-dark"><?= html_escape($order['fulfillment_status']) ?></span></div></div>
+  <p class="small mt-2 mb-1"><strong><?= html_escape($order['recipient_name']) ?></strong> · <?= html_escape($order['recipient_phone']) ?> · <?= $order['fulfillment'] === 'DELIVERY' ? 'Dikirim' : 'Ambil sendiri' ?></p>
+  <?php if ($order['fulfillment'] === 'DELIVERY'): ?><p class="small mb-1"><?= html_escape($order['address']) ?> · <?= html_escape($order['destination_label']) ?><br><?= html_escape($order['courier_name']) ?> <?= html_escape($order['courier_service']) ?><?php if ($order['latitude'] !== null && $order['longitude'] !== null): ?> · <a href="https://www.google.com/maps?q=<?= rawurlencode($order['latitude'] . ',' . $order['longitude']) ?>" target="_blank" rel="noopener noreferrer">Lihat titik</a><?php endif; ?></p><?php endif; ?>
+  <ul class="small mb-2"><?php foreach ($order['items'] as $item): ?><li><?= html_escape($item['product_name']) ?> × <?= (int)$item['quantity'] ?> · Rp <?= number_format((float)$item['unit_price'], 0, ',', '.') ?></li><?php endforeach; ?></ul>
+  <p class="small">Subtotal Rp <?= number_format((float)$order['subtotal'], 0, ',', '.') ?> + ongkir Rp <?= number_format((float)$order['shipping_fee'], 0, ',', '.') ?> = <strong>Rp <?= number_format((float)$order['total_amount'], 0, ',', '.') ?></strong></p>
+  <?php if ($order['payment_status'] === 'PAID' && empty($order['stock_posted_at'])): ?><p class="small text-warning">Stok pesanan ini masih ditahan dan belum diposting ke Finance.</p><?php endif; ?>
+  <?php if ($order['payment_status'] === 'PAID'): ?><div class="d-flex flex-wrap gap-2 align-items-center"><select class="form-select form-select-sm" data-order-status style="max-width:180px" aria-label="Status pesanan"><option value="NEW" <?= $order['fulfillment_status'] === 'NEW' ? 'selected' : '' ?>>Baru</option><option value="PROCESSING" <?= $order['fulfillment_status'] === 'PROCESSING' ? 'selected' : '' ?>>Diproses</option><?php if ($order['fulfillment'] === 'DELIVERY'): ?><option value="SHIPPED" <?= $order['fulfillment_status'] === 'SHIPPED' ? 'selected' : '' ?>>Dikirim</option><?php else: ?><option value="READY" <?= $order['fulfillment_status'] === 'READY' ? 'selected' : '' ?>>Siap diambil</option><?php endif; ?><option value="COMPLETED" <?= $order['fulfillment_status'] === 'COMPLETED' ? 'selected' : '' ?>>Selesai</option></select><?php if ($order['fulfillment'] === 'DELIVERY'): ?><input class="form-control form-control-sm" style="max-width:220px" data-order-tracking value="<?= html_escape($order['tracking_number']) ?>" maxlength="100" placeholder="Nomor resi" aria-label="Nomor resi"><?php endif; ?><button class="btn btn-sm btn-outline-primary" type="button" data-order-save>Simpan status</button></div><?php endif; ?>
+</div></div>
+<?php endforeach; ?>
+<?php endif; ?>
+
+<!-- ═══════════════════ TAB RAJAONGKIR ═══════════════════ -->
+<?php elseif ($tab === 'rajaongkir' && $can_manage_rajaongkir): ?>
+<div class="alert alert-info small">Pengaturan Shipping Cost RajaOngkir digunakan untuk menampilkan estimasi ongkir di toko Roastery. Pesanan dan pembayaran masih dikonfirmasi admin melalui WhatsApp.</div>
+<form method="post" action="<?= site_url('landing-page/rajaongkir/save') ?>" autocomplete="off">
+  <input type="hidden" name="landing_page_mutation_csrf" value="<?= html_escape($landingPageMutationCsrf) ?>">
+  <div class="row g-3">
+    <div class="col-lg-6"><div class="card lp-cfg-card"><div class="card-header"><i class="ri ri-key-2-line me-1"></i>API Shipping Cost</div><div class="card-body">
+      <p class="small">Status: <?php if (!empty($rajaongkir_settings['has_key'])): ?><span class="badge bg-success">API key tersimpan</span><?php else: ?><span class="badge bg-secondary">Belum ada API key</span><?php endif; ?></p>
+      <label class="form-label" for="rajaApiKey">API Key</label>
+      <input class="form-control" type="password" name="api_key" id="rajaApiKey" autocomplete="new-password" placeholder="<?= !empty($rajaongkir_settings['has_key']) ? 'Kosongkan untuk mempertahankan key' : 'Masukkan Shipping Cost API key' ?>" maxlength="200">
+      <div class="form-text">Key tersimpan privat dan tidak ditampilkan kembali. Simpan key sebelum mencari wilayah.</div>
+      <button class="btn btn-outline-secondary btn-sm mt-3" type="button" id="rajaTest">Tes koneksi</button>
+      <div id="rajaTestStatus" class="small mt-2" role="status"></div>
+    </div></div></div>
+    <div class="col-lg-6"><div class="card lp-cfg-card"><div class="card-header"><i class="ri ri-map-pin-line me-1"></i>Lokasi Asal</div><div class="card-body">
+      <label class="form-label" for="rajaSearch">Cari kecamatan / kelurahan / kode pos</label>
+      <div class="input-group"><input class="form-control" id="rajaSearch" type="search" placeholder="Contoh: Kabongan Kidul" maxlength="80"><button class="btn btn-outline-primary" type="button" id="rajaSearchBtn">Cari</button></div>
+      <label class="form-label mt-3" for="rajaResults">Hasil pencarian</label><select class="form-select" id="rajaResults"><option value="">Cari dan pilih wilayah asal</option></select>
+      <div class="form-text">Asal terpilih: <strong id="rajaOriginDisplay"><?= html_escape(($rajaongkir_settings['origin_label'] ?? '') ?: 'Belum dipilih') ?></strong></div>
+      <input type="hidden" name="origin_id" id="rajaOriginId" value="<?= (int)($rajaongkir_settings['origin_id'] ?? 0) ?>"><input type="hidden" name="origin_label" id="rajaOriginLabel" value="<?= html_escape($rajaongkir_settings['origin_label'] ?? '') ?>">
+      <div id="rajaSearchStatus" class="small mt-2" role="status"></div>
+    </div></div></div>
+    <div class="col-12"><div class="card lp-cfg-card"><div class="card-header"><i class="ri ri-truck-line me-1"></i>Kurir untuk Cek Ongkir</div><div class="card-body"><div class="d-flex flex-wrap gap-3">
+      <?php foreach ($rajaongkir_couriers as $courier): ?><label class="form-check"><input type="checkbox" class="form-check-input" name="couriers[]" value="<?= html_escape($courier) ?>" <?= in_array($courier, (array)($rajaongkir_settings['couriers'] ?? []), true) ? 'checked' : '' ?>><span class="form-check-label"><?= html_escape(strtoupper($courier)) ?></span></label><?php endforeach; ?>
+    </div><div class="form-text">Ketersediaan kurir mengikuti paket dan cakupan akun RajaOngkir.</div></div></div></div>
+  </div>
+  <div class="d-flex justify-content-end"><button type="submit" class="btn btn-primary"><i class="ri ri-save-line me-1"></i>Simpan RajaOngkir</button></div>
+</form>
 
 <!-- ═══════════════════ TAB GALLERY ═══════════════════ -->
 <?php elseif ($tab === 'gallery'): ?>
@@ -751,6 +849,10 @@ function lp_badge(int $active): string {
   var LINK_STORE   = <?= json_encode(site_url('landing-page/links/store')) ?>;
   var LINK_URL     = <?= json_encode(site_url('landing-page/links')) ?>;
   var EMBED_URL    = <?= json_encode(site_url('landing-page/embed')) ?>;
+  var ROASTERY_URL = <?= json_encode(site_url('landing-page/roastery/categories')) ?>;
+  var ROASTERY_SAVE_ALL = <?= json_encode(site_url('landing-page/roastery/save-all')) ?>;
+  var ROASTERY_ORDER_URL = <?= json_encode(site_url('landing-page/roastery-order')) ?>;
+  var RAJA_SEARCH = <?= json_encode(site_url('landing-page/rajaongkir/search')) ?>;
   var TAB          = <?= json_encode($tab) ?>;
   var LANDING_PAGE_MUTATION_CSRF = <?= json_encode($landingPageMutationCsrf) ?>;
 
@@ -787,6 +889,104 @@ function lp_badge(int $active): string {
   function getModal(id) {
     var el = document.getElementById(id);
     return el && window.bootstrap ? window.bootstrap.Modal.getOrCreateInstance(el) : null;
+  }
+
+  var roasteryButtons = document.querySelectorAll('[data-roastery-save], #roasterySaveAll');
+  var roasteryInputsDisabledForSave = [];
+  function setRoasterySaving(saving) {
+    roasteryButtons.forEach(function (button) { button.disabled = saving; });
+    if (saving) {
+      roasteryInputsDisabledForSave = Array.from(document.querySelectorAll('[data-roastery-row] input')).filter(function (input) { return !input.disabled; });
+      roasteryInputsDisabledForSave.forEach(function (input) { input.disabled = true; });
+    } else {
+      roasteryInputsDisabledForSave.forEach(function (input) { input.disabled = false; });
+      roasteryInputsDisabledForSave = [];
+    }
+  }
+  document.querySelectorAll('[data-roastery-save]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var row = btn.closest('[data-roastery-row]');
+      var weightInput = row.querySelector('[data-shipping-weight]');
+      if (!weightInput.disabled && !weightInput.reportValidity()) return;
+      var data = new FormData();
+      data.append('landing_page_mutation_csrf', LANDING_PAGE_MUTATION_CSRF);
+      data.append('categories_present', '1');
+      data.append('weight_grams', row.querySelector('[data-shipping-weight]').value);
+      row.querySelectorAll('input[type="checkbox"]:checked').forEach(function (input) { data.append('categories[]', input.value); });
+      setRoasterySaving(true);
+      req(ROASTERY_URL + '/' + btn.getAttribute('data-roastery-save'), { method: 'POST', body: data })
+        .then(function (result) { if (!result || !result.ok) throw new Error(result && result.message ? result.message : 'Gagal menyimpan.'); toast(result.message, true); })
+        .catch(function (error) { toast(error.message || 'Gagal menyimpan.', false); })
+        .finally(function () { setRoasterySaving(false); });
+    });
+  });
+  var roasterySaveAll = document.getElementById('roasterySaveAll');
+  if (roasterySaveAll) roasterySaveAll.addEventListener('click', function () {
+    var rows = Array.from(document.querySelectorAll('[data-roastery-row]'));
+    for (var i = 0; i < rows.length; i++) {
+      var weightInput = rows[i].querySelector('[data-shipping-weight]');
+      if (!weightInput.disabled && !weightInput.reportValidity()) return;
+    }
+    var products = rows.map(function (row) {
+      return {
+        id: row.getAttribute('data-roastery-row'),
+        weight_grams: row.querySelector('[data-shipping-weight]').value,
+        categories: Array.from(row.querySelectorAll('input[type="checkbox"]:checked')).map(function (input) { return input.value; })
+      };
+    });
+    var data = formData({ products: JSON.stringify(products) });
+    setRoasterySaving(true);
+    roasterySaveAll.textContent = 'Menyimpan…';
+    req(ROASTERY_SAVE_ALL, { method: 'POST', body: data })
+      .then(function (result) { if (!result || !result.ok) throw new Error(result && result.message ? result.message : 'Gagal menyimpan.'); toast(result.message, true); })
+      .catch(function (error) { toast(error.message || 'Gagal menyimpan.', false); })
+      .finally(function () { roasterySaveAll.textContent = 'Simpan semua'; setRoasterySaving(false); });
+  });
+  document.querySelectorAll('[data-order-save]').forEach(function (button) {
+    button.addEventListener('click', function () {
+      var row = button.closest('[data-roastery-order]');
+      var tracking = row.querySelector('[data-order-tracking]');
+      button.disabled = true;
+      req(ROASTERY_ORDER_URL + '/' + row.getAttribute('data-roastery-order'), { method: 'POST', body: formData({ fulfillment_status: row.querySelector('[data-order-status]').value, tracking_number: tracking ? tracking.value : '' }) })
+        .then(function (result) { if (!result || !result.ok) throw new Error(result && result.message ? result.message : 'Gagal menyimpan.'); toast(result.message, true); reload(); })
+        .catch(function (error) { toast(error.message || 'Gagal menyimpan.', false); button.disabled = false; });
+    });
+  });
+
+  function rajaSearch(query, status, onSuccess) {
+    status.textContent = 'Menghubungi RajaOngkir...';
+    return req(RAJA_SEARCH, { method: 'POST', body: formData({ query: query }) })
+      .then(function (result) {
+        if (!result || !result.ok) throw new Error(result && result.message ? result.message : 'Pencarian gagal.');
+        onSuccess(result.results || []);
+      }).catch(function (error) { status.textContent = error.message || 'Pencarian gagal.'; });
+  }
+  var rajaSearchBtn = document.getElementById('rajaSearchBtn');
+  if (rajaSearchBtn) {
+    var rajaResults = document.getElementById('rajaResults');
+    var rajaStatus = document.getElementById('rajaSearchStatus');
+    rajaSearchBtn.addEventListener('click', function () {
+      var query = document.getElementById('rajaSearch').value.trim();
+      if (query.length < 3) { rajaStatus.textContent = 'Masukkan minimal 3 karakter.'; return; }
+      rajaSearchBtn.disabled = true;
+      rajaSearch(query, rajaStatus, function (results) {
+        rajaResults.replaceChildren();
+        var placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Pilih wilayah asal'; rajaResults.appendChild(placeholder);
+        results.forEach(function (row) { var option = document.createElement('option'); option.value = String(row.id); option.textContent = row.label; rajaResults.appendChild(option); });
+        rajaStatus.textContent = results.length ? 'Pilih wilayah yang sesuai, lalu simpan pengaturan.' : 'Wilayah tidak ditemukan.';
+      }).finally(function () { rajaSearchBtn.disabled = false; });
+    });
+    rajaResults.addEventListener('change', function () {
+      if (!rajaResults.value) return;
+      document.getElementById('rajaOriginId').value = rajaResults.value;
+      document.getElementById('rajaOriginLabel').value = rajaResults.selectedOptions[0].textContent;
+      document.getElementById('rajaOriginDisplay').textContent = rajaResults.selectedOptions[0].textContent;
+    });
+    var rajaTest = document.getElementById('rajaTest');
+    rajaTest.addEventListener('click', function () {
+      var status = document.getElementById('rajaTestStatus'); rajaTest.disabled = true;
+      rajaSearch('Rembang', status, function (results) { status.textContent = 'Koneksi berhasil. ' + results.length + ' wilayah ditemukan.'; }).finally(function () { rajaTest.disabled = false; });
+    });
   }
 
   // ── Toggle ─────────────────────────────────────────────────────────

@@ -3,11 +3,15 @@ $filters = is_array($filters ?? null) ? $filters : [];
 $rows = is_array($rows ?? null) ? $rows : [];
 $summary = is_array($summary ?? null) ? $summary : [];
 $progressRows = is_array($progress_rows ?? null) ? $progress_rows : [];
-$tab = in_array(($tab ?? 'list'), ['list', 'progress', 'guide'], true) ? $tab : 'list';
+$tab = in_array(($tab ?? 'list'), ['list', 'progress', 'templates', 'guide'], true) ? $tab : 'list';
 $pg = is_array($pg ?? null) ? $pg : ['page' => 1, 'total_pages' => 1, 'per_page' => 50, 'total' => 0];
 $divisionOptions = is_array($division_options ?? null) ? $division_options : [];
 $companyAccounts = is_array($company_accounts ?? null) ? $company_accounts : [];
 $metricCatalog = is_array($metric_catalog ?? null) ? $metric_catalog : [];
+$targetTemplates = is_array($target_templates ?? null) ? $target_templates : [];
+$targetTemplateBonusRules = is_array($target_template_bonus_rules ?? null) ? $target_template_bonus_rules : [];
+$targetTemplateResult = in_array((string)($target_template_result ?? ''), ['success', 'warning', 'error'], true) ? (string)$target_template_result : '';
+$targetTemplateMessage = trim((string)($target_template_message ?? ''));
 $baseUrl = site_url('finance-reports/targets');
 $statusTab = strtoupper((string)($filters['status'] ?? ''));
 $buildUrl = static function (array $overrides = []) use ($filters, $pg, $baseUrl, $tab) {
@@ -111,6 +115,7 @@ $buildUrl = static function (array $overrides = []) use ($filters, $pg, $baseUrl
     color: #6f5d56;
     line-height: 1.6;
   }
+  .fintarget-empty-note { border:1px dashed rgba(143,53,58,.18); border-radius:14px; padding:.8rem; color:#725d55; background:#fffaf7; font-size:.9rem; }
   .fintarget-progress-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -244,6 +249,9 @@ $buildUrl = static function (array $overrides = []) use ($filters, $pg, $baseUrl
   <?php if ($this->session->flashdata('error')): ?>
     <div class="alert alert-danger"><?php echo html_escape((string)$this->session->flashdata('error')); ?></div>
   <?php endif; ?>
+  <?php if ($targetTemplateResult !== '' && $targetTemplateMessage !== ''): ?>
+    <div class="alert alert-<?php echo $targetTemplateResult === 'success' ? 'success' : ($targetTemplateResult === 'warning' ? 'warning' : 'danger'); ?>"><?php echo html_escape($targetTemplateMessage); ?></div>
+  <?php endif; ?>
 
   <div class="fintarget-summary-grid mb-3">
     <div class="fintarget-summary">
@@ -272,6 +280,9 @@ $buildUrl = static function (array $overrides = []) use ($filters, $pg, $baseUrl
           </li>
           <li class="nav-item" role="presentation">
             <button class="btn btn-sm <?php echo $tab === 'progress' ? 'btn-primary' : 'btn-outline-primary'; ?> <?php echo $tab === 'progress' ? 'active' : ''; ?>" id="target-progress-tab" data-tab-key="progress" data-bs-toggle="pill" data-bs-target="#target-progress-pane" type="button" role="tab" aria-controls="target-progress-pane" aria-selected="<?php echo $tab === 'progress' ? 'true' : 'false'; ?>">Target vs Realisasi</button>
+          </li>
+          <li class="nav-item" role="presentation">
+            <button class="btn btn-sm <?php echo $tab === 'templates' ? 'btn-primary' : 'btn-outline-primary'; ?> <?php echo $tab === 'templates' ? 'active' : ''; ?>" id="target-templates-tab" data-tab-key="templates" data-bs-toggle="pill" data-bs-target="#target-templates-pane" type="button" role="tab" aria-controls="target-templates-pane" aria-selected="<?php echo $tab === 'templates' ? 'true' : 'false'; ?>">Template Bulanan</button>
           </li>
           <li class="nav-item" role="presentation">
             <button class="btn btn-sm <?php echo $tab === 'guide' ? 'btn-primary' : 'btn-outline-primary'; ?> <?php echo $tab === 'guide' ? 'active' : ''; ?>" id="target-guide-tab" data-tab-key="guide" data-bs-toggle="pill" data-bs-target="#target-guide-pane" type="button" role="tab" aria-controls="target-guide-pane" aria-selected="<?php echo $tab === 'guide' ? 'true' : 'false'; ?>">Panduan</button>
@@ -592,6 +603,67 @@ $buildUrl = static function (array $overrides = []) use ($filters, $pg, $baseUrl
               <a class="btn btn-sm btn-outline-secondary <?php echo (($pg['page'] ?? 1) <= 1) ? 'disabled' : ''; ?>" href="<?php echo (($pg['page'] ?? 1) <= 1) ? '#' : $buildUrl(['page' => max(1, (int)$pg['page'] - 1)]); ?>">Prev</a>
               <button class="btn btn-sm btn-outline-secondary disabled">Hal <?php echo (int)($pg['page'] ?? 1); ?> / <?php echo (int)($pg['total_pages'] ?? 1); ?></button>
               <a class="btn btn-sm btn-outline-secondary <?php echo (($pg['page'] ?? 1) >= ($pg['total_pages'] ?? 1)) ? 'disabled' : ''; ?>" href="<?php echo (($pg['page'] ?? 1) >= ($pg['total_pages'] ?? 1)) ? '#' : $buildUrl(['page' => (int)$pg['page'] + 1]); ?>">Next</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="tab-pane fade <?php echo $tab === 'templates' ? 'show active' : ''; ?>" id="target-templates-pane" role="tabpanel" aria-labelledby="target-templates-tab" tabindex="0">
+          <div class="fintarget-helper mb-3">
+            <div class="title">Pola target berulang</div>
+            <div class="body">Ambil konfigurasi target harian dan bulanan dari satu bulan acuan, misalnya Juli. Saat diterapkan, target harian dibuat untuk seluruh tanggal kalender bulan tujuan (28–31 hari). Nilai harian mengikuti tanggal acuan yang sama; jika tanggal acuan tidak tersedia, sistem memakai pola tanggal terdekat. Rule bonus terpilih otomatis membaca target sesuai periodenya. Setelah target dibuat, generate pool bonus di <code>/payroll/bonus</code> untuk memperbarui hasil bonus pegawai. Data target yang sudah ada tidak akan ditimpa.</div>
+          </div>
+          <div class="row g-3 mb-4">
+            <div class="col-lg-5">
+              <div class="fintarget-guide-box">
+                <h6 class="mb-2">1. Simpan konfigurasi bulan sebagai template</h6>
+                <form method="post" action="<?php echo site_url('finance-reports/targets/templates/store'); ?>" class="d-grid gap-2">
+                  <label class="form-label mb-0">Nama template</label>
+                  <input type="text" class="form-control" name="template_name" maxlength="160" required placeholder="Contoh: Target Operasional Reguler">
+                  <label class="form-label mb-0 mt-1">Bulan acuan</label>
+                  <input type="month" class="form-control" name="source_month" value="<?php echo date('Y'); ?>-07" required>
+                  <label class="form-label mb-0 mt-1">Rule bonus tambahan (opsional)</label>
+                  <select class="form-select" name="bonus_rule_ids[]" multiple size="5">
+                    <?php foreach ($targetTemplateBonusRules as $rule): ?>
+                      <option value="<?php echo (int)$rule['id']; ?>"><?php echo html_escape((string)$rule['rule_name']); ?></option>
+                    <?php endforeach; ?>
+                  </select>
+                  <div class="form-text">Rule aktif yang sudah terhubung ke target bulan acuan akan dipetakan otomatis. Pilih rule tambahan hanya jika ingin menghubungkannya juga; target bulanan dan harian akan dicari sesuai divisi/periode.</div>
+                  <label class="form-label mb-0 mt-1">Catatan</label>
+                  <input type="text" class="form-control" name="notes" maxlength="1000" placeholder="Opsional">
+                  <button type="submit" class="btn btn-primary mt-2">Simpan Template dari Bulan Ini</button>
+                </form>
+              </div>
+            </div>
+            <div class="col-lg-7">
+              <div class="fintarget-guide-box">
+                <h6 class="mb-2">2. Terapkan ke bulan berikutnya</h6>
+                <div class="small text-muted mb-3">Template menyimpan snapshot target dan indikator. Perubahan pada target sumber setelah template dibuat tidak mengubah template yang sudah tersimpan.</div>
+                <?php if (!$targetTemplates): ?>
+                  <div class="fintarget-empty-note">Belum ada template. Simpan konfigurasi dari bulan acuan terlebih dahulu.</div>
+                <?php else: ?>
+                  <div class="table-responsive fintarget-table-wrap" style="max-height:42vh">
+                    <table class="table table-sm table-hover align-middle mb-0">
+                      <thead><tr><th>Template</th><th>Konfigurasi</th><th>Rule bonus</th><th>Terapkan</th></tr></thead>
+                      <tbody>
+                        <?php foreach ($targetTemplates as $template): ?>
+                          <tr>
+                            <td><div class="fw-semibold"><?php echo html_escape((string)$template['template_name']); ?></div><div class="small text-muted">Acuan <?php echo html_escape((string)$template['source_month']); ?></div></td>
+                            <td><div><?php echo (int)$template['target_series_count']; ?> pola target</div><div class="small text-muted" style="max-width:300px"><?php echo html_escape((string)($template['target_names'] ?? '')); ?></div></td>
+                            <td><?php echo (int)$template['linked_rule_count']; ?> rule</td>
+                            <td>
+                              <form method="post" action="<?php echo site_url('finance-reports/targets/templates/generate'); ?>" class="d-flex gap-2 align-items-center js-target-template-generate-form">
+                                <input type="hidden" name="template_id" value="<?php echo (int)$template['id']; ?>">
+                                <input type="month" class="form-control form-control-sm" name="period" value="<?php echo date('Y-m', strtotime('first day of next month')); ?>" required>
+                                <button type="submit" class="btn btn-sm btn-outline-primary js-target-template-generate-button" onclick="return confirm('Buat target harian dan bulanan untuk periode ini? Target yang sudah ada tidak akan ditimpa.');">Generate</button>
+                              </form>
+                            </td>
+                          </tr>
+                        <?php endforeach; ?>
+                      </tbody>
+                    </table>
+                  </div>
+                <?php endif; ?>
+              </div>
             </div>
           </div>
         </div>
@@ -979,6 +1051,15 @@ $buildUrl = static function (array $overrides = []) use ($filters, $pg, $baseUrl
 
 <script>
   (function () {
+    document.querySelectorAll('.js-target-template-generate-form').forEach(function (form) {
+      form.addEventListener('submit', function () {
+        var button = form.querySelector('.js-target-template-generate-button');
+        if (!button) return;
+        button.disabled = true;
+        button.textContent = 'Memproses...';
+      });
+    });
+
     var select = document.querySelector('.js-daily-metric-select');
     var body = document.getElementById('dailyMetricConfigBody');
     if (!select || !body) {

@@ -1,5 +1,7 @@
 <?php
 defined('BASEPATH') OR exit('No direct script access allowed');
+require_once APPPATH . 'libraries/Telegram_config.php';
+require_once APPPATH . 'libraries/Telegram_command.php';
 
 class Telegram_webhook extends CI_Controller
 {
@@ -26,10 +28,6 @@ class Telegram_webhook extends CI_Controller
             $this->json_response(503, ['ok' => false, 'message' => 'Telegram module unavailable.']);
             return;
         }
-        if (!$this->Telegram_model->is_enabled()) {
-            $this->json_response(200, ['ok' => true, 'ignored' => true, 'disabled' => true]);
-            return;
-        }
 
         $contentType = strtolower(trim((string)$this->input->get_request_header('Content-Type', true)));
         if (strpos($contentType, 'application/json') !== 0) {
@@ -50,7 +48,8 @@ class Telegram_webhook extends CI_Controller
         // Optional developer-only relay. The .codex directory is excluded from
         // customer releases; normal Telegram reports never enter this branch.
         $internalRelay = FCPATH . '.codex/telegram_webhook_bridge.php';
-        if (($update['message']['chat']['type'] ?? '') === 'private' && is_file($internalRelay)) {
+        if ($this->Telegram_model->is_enabled() && ($update['message']['chat']['type'] ?? '') === 'private' && is_file($internalRelay)
+            && Telegram_command::parse((string)($update['message']['text'] ?? ''), Telegram_config::value('FINANCE_TELEGRAM_BOT_USERNAME')) === null) {
             $relay = require $internalRelay;
             $accepted = is_callable($relay) ? $relay($body, (string)$this->input->get_request_header(self::SECRET_HEADER, true)) : null;
             if ($accepted === null) {
@@ -75,14 +74,22 @@ class Telegram_webhook extends CI_Controller
 
         $chatId = (string)$message['chat']['id'];
         $chatType = strtoupper((string)$message['chat']['type']);
-        if (!in_array($chatType, ['GROUP', 'SUPERGROUP', 'CHANNEL'], true)) {
+        if (!in_array($chatType, ['GROUP', 'SUPERGROUP', 'CHANNEL', 'PRIVATE'], true)
+            || !empty($message['from']['is_bot']) || isset($message['forward_origin']) || isset($message['forward_date'])
+            || ($chatType !== 'CHANNEL' && (isset($message['sender_chat']) || empty($message['from']['id'])))
+            || ($chatType === 'PRIVATE' && (string)$message['from']['id'] !== $chatId)) {
             $this->json_response(200, ['ok' => true, 'ignored' => true]);
             return;
         }
         $target = $this->Telegram_model->active_target_by_chat($chatId, $chatType);
-        if (!$target) {
-            // Unknown/private targets receive no response and cannot enter the queue.
-            $this->json_response(200, ['ok' => true, 'ignored' => true]);
+        if (!$target || !$this->Telegram_model->is_enabled()) {
+            // Discovery is not authorization. An administrator must approve the exact ID.
+            if ($this->parse_command((string)$message['text']) !== null) $this->Telegram_model->observe_chat($message['chat']);
+            $this->json_response(200, ['ok' => true, 'ignored' => true, 'disabled' => !$this->Telegram_model->is_enabled()]);
+            return;
+        }
+        if (empty($target['allow_commands'])) {
+            $this->json_response(200, ['ok'=>true,'ignored'=>true]);
             return;
         }
 
@@ -91,14 +98,19 @@ class Telegram_webhook extends CI_Controller
             $this->json_response(200, ['ok' => true, 'ignored' => true]);
             return;
         }
-        $today = (new DateTimeImmutable('now', new DateTimeZone('Asia/Jakarta')))->format('Y-m-d');
+        $date = Telegram_command::date('');
+        try { $date = Telegram_command::date($parsed['text']); }
+        catch (InvalidArgumentException $error) { $parsed['text'] = 'invalid_date'; }
         $accepted = $this->Telegram_model->accept_webhook_command(
             (int)$update['update_id'],
             $target,
             $parsed['command'],
-            $parsed['report_type'],
-            $today,
-            hash('sha256', $body)
+            'COMMAND',
+            $date,
+            hash('sha256', $body),
+            $parsed['text'],
+            (int)($message['message_id'] ?? 0),
+            (int)($message['message_thread_id'] ?? 0)
         );
         if (empty($accepted['ok'])) {
             $this->json_response(503, ['ok' => false, 'message' => 'Queue unavailable.']);
@@ -114,7 +126,7 @@ class Telegram_webhook extends CI_Controller
 
     private function valid_secret(): bool
     {
-        $expected = (string)getenv('FINANCE_TELEGRAM_WEBHOOK_SECRET');
+        $expected = Telegram_config::value('FINANCE_TELEGRAM_WEBHOOK_SECRET');
         $provided = (string)$this->input->get_request_header(self::SECRET_HEADER, true);
         return preg_match('/^[A-Za-z0-9_-]{1,256}$/D', $expected) === 1
             && preg_match('/^[A-Za-z0-9_-]{1,256}$/D', $provided) === 1
@@ -141,12 +153,8 @@ class Telegram_webhook extends CI_Controller
 
     private function parse_command(string $text): ?array
     {
-        if (preg_match('/^\/(menu|omzet|belanja)(?:@[A-Za-z0-9_]+)?\s*$/iD', trim($text), $match) !== 1) {
-            return null;
-        }
-        $command = strtolower($match[1]);
-        $types = ['menu' => 'MENU', 'omzet' => 'OMZET_TODAY', 'belanja' => 'PURCHASE_TODAY'];
-        return ['command' => $command, 'report_type' => $types[$command]];
+        // /menu, /omzet, /belanja and the same report vocabulary as WhatsApp.
+        return Telegram_command::parse($text, Telegram_config::value('FINANCE_TELEGRAM_BOT_USERNAME'));
     }
 
     private function json_response(int $status, array $payload): void

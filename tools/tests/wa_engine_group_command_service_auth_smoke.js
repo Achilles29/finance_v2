@@ -24,7 +24,9 @@ function check(condition, message) {
 }
 
 function functionSource(name) {
-  const marker = `async function ${name}(`;
+  const marker = source.includes(`async function ${name}(`)
+    ? `async function ${name}(`
+    : `function ${name}(`;
   const start = source.indexOf(marker);
   if (start < 0) return '';
   const brace = source.indexOf('{', start);
@@ -41,6 +43,18 @@ function functionSource(name) {
 }
 
 async function main() {
+  const normalizerSource = functionSource('normalizeIncomingCommand');
+  const normalize = new Function(normalizerSource + '; return normalizeIncomingCommand;')();
+  check(
+    normalize('produk kosong') === 'produk kosong'
+      && normalize('jadwal shift') === 'jadwal shift'
+      && normalize('Produksi hari ini ') === 'produksi hari ini'
+      && normalize('produksi component') === 'produksi component'
+      && normalize('notif STOCK_DEFICIT_ACTIVE') === 'notif stock_deficit_active',
+    'WA engine routes empty-product, shift, production, and notification snapshot commands to Finance'
+  );
+  check(normalize('penyusutan') === 'penyusutan' && normalize('PENYUSUTAN hari ini') === 'penyusutan hari ini'
+    && normalize('/penyusutan kemarin') === 'penyusutan kemarin', 'WA accepts daily shrinkage commands without requiring a prefix');
   const callerSource = functionSource('buildGroupCommandReply');
   check(callerSource !== '', 'group command caller function is present');
   check(
@@ -136,6 +150,30 @@ async function main() {
     }) && options.redirect === 'error' && reply === 'synthetic menu',
     'valid caller preserves the group command payload and reply contract'
   );
+
+  const multiMessageCaller = new Function(
+    'fetch',
+    'FINANCE_COMMAND_URL',
+    'FINANCE_WA_ENGINE_COMMAND_TOKEN',
+    `${callerSource}; return buildGroupCommandReply;`
+  )(
+    async () => ({ ok: true, status: 200, json: async () => ({ ok: true, messages: ['part one', 'part two'] }) }),
+    'https://finance.example.invalid/wa/api/group-command',
+    'synthetic-service-auth-token'
+  );
+  const multiReply = await multiMessageCaller('synthetic-active-group@g.us', 'hpp naik');
+  check(Array.isArray(multiReply) && multiReply.join('|') === 'part one|part two', 'group command accepts complete multi-part reports for WhatsApp delivery');
+  const silentIgnoreCaller = new Function(
+    'fetch', 'FINANCE_COMMAND_URL', 'FINANCE_WA_ENGINE_COMMAND_TOKEN',
+    `${callerSource}; return buildGroupCommandReply;`
+  )(
+    async () => ({ ok: true, status: 200, json: async () => ({ ok: true, ignore: true }) }),
+    'https://finance.example.invalid/wa/api/group-command',
+    'synthetic-service-auth-token'
+  );
+  check(await silentIgnoreCaller('synthetic-disabled-group@g.us', 'omzet') === '', 'disabled group request is silently ignored by the WA engine');
+  check(source.includes('kenaikan\\s+(hpp|harga)') && source.includes('Array.isArray(reply)') && source.includes('setTimeout(resolve, 700)'), 'group command routes price alerts and sends long report parts sequentially');
+  check(source.includes('Status admin grup belum dapat diverifikasi; command diabaikan.') && !source.includes('Status admin grup belum dapat diverifikasi. Mutasi belum diproses'), 'mutation preflight errors do not reply when group command access is disabled');
 
   const redirectCalls = [];
   const redirectedUrl = 'https://credential-capture.example.invalid/callback';

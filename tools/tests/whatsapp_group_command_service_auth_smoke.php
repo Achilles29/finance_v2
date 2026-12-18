@@ -8,6 +8,7 @@ declare(strict_types=1);
  */
 
 defined('BASEPATH') || define('BASEPATH', __DIR__);
+defined('APPPATH') || define('APPPATH', dirname(__DIR__, 2) . '/application/');
 
 const WA_SERVICE_AUTH_SMOKE_TOKEN = 'synthetic-service-auth-token';
 const WA_SERVICE_AUTH_NEW_HEADER = 'X-Finance-Group-Command-Token';
@@ -183,6 +184,7 @@ final class WaServiceAuthSmokeRouter
 
 final class WaServiceAuthSmokeDb
 {
+    public static int $allowCommands = 1;
     private string $table = '';
 
     private function chain(string $method, string $detail = ''): self
@@ -243,6 +245,7 @@ final class WaServiceAuthSmokeDb
                 'group_jid' => 'synthetic-active-group@g.us',
                 'group_name' => 'Synthetic Active Group',
                 'is_active' => 1,
+                'allow_commands' => self::$allowCommands,
             ];
         }
         if ($this->table === 'fin_account_mutation_log l') {
@@ -354,6 +357,7 @@ function wa_service_auth_smoke_child(string $case): void
         'wrong-header' => new WaServiceAuthSmokeInput('POST', '', 'wrong-synthetic-token'),
         'empty-config' => new WaServiceAuthSmokeInput('POST', '', WA_SERVICE_AUTH_SMOKE_TOKEN),
         'menu' => new WaServiceAuthSmokeInput('POST', '', WA_SERVICE_AUTH_SMOKE_TOKEN, '', 'menu'),
+        'disabled-group' => new WaServiceAuthSmokeInput('POST', '', WA_SERVICE_AUTH_SMOKE_TOKEN, '', 'menu'),
         'report' => new WaServiceAuthSmokeInput('POST', '', WA_SERVICE_AUTH_SMOKE_TOKEN, '', 'mutasi kemarin'),
         'mutation' => new WaServiceAuthSmokeInput('POST', '', WA_SERVICE_AUTH_SMOKE_TOKEN, '', 'mutasi out TUNAI 25000 bensin'),
     ];
@@ -363,6 +367,7 @@ function wa_service_auth_smoke_child(string $case): void
     }
 
     WaServiceAuthSmokeTrace::reset();
+    WaServiceAuthSmokeDb::$allowCommands = $case === 'disabled-group' ? 0 : 1;
     $controller = wa_service_auth_smoke_controller($fixtures[$case]);
     register_shutdown_function(static function () use ($case): void {
         fwrite(STDERR, json_encode([
@@ -498,9 +503,18 @@ wa_service_auth_check(
         && strpos($menuEvents, 'input:raw-body') !== false
         && strpos($menuEvents, 'db:from:wa_group_map') !== false
         && strpos($menuEvents, 'db:where:group_jid=synthetic-active-group@g.us') !== false
-        && strpos($menuEvents, 'db:where:is_active=1') !== false
+        && strpos($menuEvents, 'db:where:is_active=1') === false
         && strpos($menuEvents, 'db:from:wa_session') === false,
-    'valid menu uses canonical header and preserves exact active group mapping without wa_session'
+    'valid menu uses canonical header and separates command access from delivery-active status'
+);
+
+$disabledGroup = wa_service_auth_run_case('disabled-group');
+wa_service_auth_check(
+    $disabledGroup['exit_code'] === 0
+        && ($disabledGroup['response']['ok'] ?? null) === true
+        && ($disabledGroup['response']['ignore'] ?? null) === true
+        && !isset($disabledGroup['response']['message']),
+    'disabled group command access is silently ignored without disabling scheduled delivery'
 );
 
 $report = wa_service_auth_run_case('report');
@@ -574,7 +588,9 @@ $endpointBlock = ($endpointStart !== false && $endpointEnd !== false)
 wa_service_auth_check(
     strpos($endpointBlock, 'require_wa_group_command_service_auth()') !== false
         && strpos($endpointBlock, 'waSession(') === false
-        && strpos($endpointBlock, 'bot_api_token') === false,
+        && strpos($endpointBlock, 'bot_api_token') === false
+        && strpos($endpointBlock, 'allow_commands') !== false
+        && strpos($endpointBlock, "'ignore' => true") !== false,
     'endpoint delegates first to service auth and has no wa_session token fallback'
 );
 

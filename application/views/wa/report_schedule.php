@@ -357,8 +357,8 @@ $buildScheduleUrl = static function (array $overrides = []) use ($filters, $pg) 
             <code>omzet kemarin</code>
           </div>
           <div class="wa-command-card">
-            <h6 class="fw-bold mb-1">Belanja</h6>
-            <p class="small text-muted mb-2">Rincian pengeluaran/belanja harian sesuai format laporan otomatis.</p>
+          <h6 class="fw-bold mb-1">Purchase Harian</h6>
+          <p class="small text-muted mb-2">Satu laporan berisi belanja aktual dan Store Request (SR) ke divisi, dengan rekap nilai belanja tetap terpisah dari SR.</p>
             <code>belanja</code>
             <code>belanja kemarin</code>
           </div>

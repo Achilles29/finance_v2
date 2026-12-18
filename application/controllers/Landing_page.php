@@ -19,9 +19,26 @@ class Landing_page extends MY_Controller
 
     public function index(): void
     {
-        $tab = in_array($this->input->get('tab', true), ['config', 'menu', 'gallery', 'embed', 'links'], true)
+        $tab = in_array($this->input->get('tab', true), ['config', 'menu', 'roastery', 'roastery-orders', 'rajaongkir', 'gallery', 'embed', 'links'], true)
             ? $this->input->get('tab', true)
             : 'config';
+        if ($tab === 'rajaongkir' && !$this->is_superadmin()) {
+            show_error('Pengaturan RajaOngkir hanya untuk superadmin.', 403, 'Akses Ditolak');
+            return;
+        }
+        $rajaongkirSettings = [];
+        $rajaongkirCouriers = [];
+        if ($tab === 'rajaongkir') {
+            $this->load->library('Rajaongkir_config');
+            $rajaongkirSettings = Rajaongkir_config::public_settings();
+            $rajaongkirCouriers = Rajaongkir_config::courier_options();
+            $this->output->set_header('Cache-Control: no-store');
+        }
+        $roasteryCheckoutEnabled = false;
+        if ($tab === 'roastery-orders' && $this->db->table_exists('shop_roastery_settings') && $this->db->field_exists('checkout_enabled', 'shop_roastery_settings')) {
+            $checkoutSetting = $this->db->select('checkout_enabled')->get_where('shop_roastery_settings', ['id' => 1])->row_array();
+            $roasteryCheckoutEnabled = (int)($checkoutSetting['checkout_enabled'] ?? 0) === 1;
+        }
 
         $data = [
             'title'              => 'Pengaturan Landing Page',
@@ -30,6 +47,15 @@ class Landing_page extends MY_Controller
             'menus'              => $this->lp->get_landing_products(),
             'available_products' => $this->lp->get_available_landing_products(),
             'product_categories' => $this->lp->get_product_categories(),
+            'roastery_products'   => $tab === 'roastery' ? $this->lp->get_roastery_products() : [],
+            'roastery_table_ready' => $this->db->table_exists('lp_roastery_product_category'),
+            'roastery_weights_ready' => $this->db->table_exists('lp_roastery_shipping_product'),
+            'roastery_orders_ready' => $this->db->table_exists('shop_roastery_order') && $this->db->table_exists('shop_roastery_order_item') && $this->db->field_exists('stock_posted_at', 'shop_roastery_order'),
+            'roastery_checkout_enabled' => $roasteryCheckoutEnabled,
+            'roastery_orders' => $tab === 'roastery-orders' && $this->db->table_exists('shop_roastery_order') && $this->db->field_exists('stock_posted_at', 'shop_roastery_order') ? $this->lp->get_roastery_orders() : [],
+            'can_manage_rajaongkir' => $this->is_superadmin(),
+            'rajaongkir_settings' => $rajaongkirSettings,
+            'rajaongkir_couriers' => $rajaongkirCouriers,
             'galleries'          => $this->lp->get_gallery(true),
             'embeds'             => $this->lp->get_embed(true),
             'links'              => $this->lp->get_links(true),
@@ -150,6 +176,175 @@ class Landing_page extends MY_Controller
     {
         $this->require_permission(self::PAGE_CODE, 'edit');
         $this->json_error('Urutan landing dihitung otomatis dari penjualan 90 hari.', 409);
+    }
+
+    public function roastery_categories_update(int $id): void
+    {
+        $this->require_permission(self::PAGE_CODE, 'edit');
+        if (!$this->require_landing_mutation()) return;
+        if (!$this->db->table_exists('lp_roastery_product_category')) {
+            $this->json_error('Tabel kategori Roastery belum tersedia.', 503);
+            return;
+        }
+        if (!$this->lp->find_roastery_product($id)) {
+            $this->json_error('Produk divisi Roastery tidak ditemukan.', 404);
+            return;
+        }
+        if ($this->input->post('categories_present', true) !== '1') {
+            $this->json_error('Data kategori tidak lengkap.', 422);
+            return;
+        }
+        $submitted = $this->input->post('categories', true);
+        if ($submitted === null) $submitted = [];
+        if (!is_array($submitted)) {
+            $this->json_error('Format kategori tidak valid.', 422);
+            return;
+        }
+        $allowed = ['filter', 'espresso', 'tools'];
+        foreach ($submitted as $category) {
+            if (!is_string($category) || !in_array($category, $allowed, true)) {
+                $this->json_error('Kategori tidak dikenali.', 422);
+                return;
+            }
+        }
+        $weight = null;
+        if ($this->db->table_exists('lp_roastery_shipping_product')) {
+            if ($this->input->post('weight_grams') === null) {
+                $this->json_error('Data berat kirim tidak lengkap. Muat ulang halaman.', 422);
+                return;
+            }
+            $rawWeight = trim((string)$this->input->post('weight_grams', true));
+            if ($rawWeight !== '' && (!preg_match('/\A[0-9]{1,6}\z/D', $rawWeight) || (int)$rawWeight < 1 || (int)$rawWeight > 100000)) {
+                $this->json_error('Berat kirim harus antara 1 dan 100.000 gram, atau dikosongkan.', 422);
+                return;
+            }
+            $weight = $rawWeight === '' ? null : (int)$rawWeight;
+        }
+        if (!$this->lp->save_roastery_categories($id, array_values(array_unique($submitted)), $weight)) {
+            $this->json_error('Pengaturan produk gagal disimpan.', 500);
+            return;
+        }
+        $this->json_ok(['message' => 'Pengaturan produk Roastery berhasil disimpan.']);
+    }
+
+    public function roastery_products_update(): void
+    {
+        $this->require_permission(self::PAGE_CODE, 'edit');
+        if (!$this->require_landing_mutation()) return;
+        if (!$this->db->table_exists('lp_roastery_product_category')) {
+            $this->json_error('Tabel kategori Roastery belum tersedia.', 503);
+            return;
+        }
+        $rows = json_decode((string)$this->input->post('products'), true);
+        if (!is_array($rows) || !$rows || count($rows) > 1000) {
+            $this->json_error('Data produk tidak lengkap atau terlalu banyak.', 422);
+            return;
+        }
+        $hasWeights = $this->db->table_exists('lp_roastery_shipping_product');
+        $products = [];
+        $seen = [];
+        foreach ($rows as $row) {
+            if (!is_array($row) || !isset($row['id']) || (!is_string($row['id']) && !is_int($row['id'])) || !preg_match('/\A[1-9][0-9]{0,9}\z/D', (string)$row['id'])) {
+                $this->json_error('ID produk tidak valid.', 422);
+                return;
+            }
+            $id = (int)$row['id'];
+            if (isset($seen[$id]) || !$this->lp->find_roastery_product($id)) {
+                $this->json_error('Produk Roastery tidak ditemukan atau tercantum lebih dari sekali.', 422);
+                return;
+            }
+            $seen[$id] = true;
+            if (!isset($row['categories']) || !is_array($row['categories'])) {
+                $this->json_error('Kategori produk tidak lengkap.', 422);
+                return;
+            }
+            foreach ($row['categories'] as $category) {
+                if (!is_string($category) || !in_array($category, ['filter', 'espresso', 'tools'], true)) {
+                    $this->json_error('Kategori produk tidak dikenali.', 422);
+                    return;
+                }
+            }
+            $weight = null;
+            if ($hasWeights) {
+                if (!isset($row['weight_grams']) || !is_string($row['weight_grams'])) {
+                    $this->json_error('Data berat kirim tidak lengkap. Muat ulang halaman.', 422);
+                    return;
+                }
+                $rawWeight = trim($row['weight_grams']);
+                if ($rawWeight !== '' && (!preg_match('/\A[0-9]{1,6}\z/D', $rawWeight) || (int)$rawWeight < 1 || (int)$rawWeight > 100000)) {
+                    $this->json_error('Berat kirim harus antara 1 dan 100.000 gram, atau dikosongkan.', 422);
+                    return;
+                }
+                $weight = $rawWeight === '' ? null : (int)$rawWeight;
+            }
+            $products[] = ['id' => $id, 'categories' => array_values(array_unique($row['categories'])), 'weight_grams' => $weight];
+        }
+        if (!$this->lp->save_roastery_products($products)) {
+            $this->json_error('Pengaturan produk gagal disimpan.', 500);
+            return;
+        }
+        $this->json_ok(['message' => 'Pengaturan ' . count($products) . ' produk berhasil disimpan.']);
+    }
+
+    public function roastery_order_update(int $id): void
+    {
+        $this->require_permission(self::PAGE_CODE, 'edit');
+        if (!$this->require_landing_mutation()) return;
+        $status = (string)$this->input->post('fulfillment_status', true);
+        $tracking = trim((string)$this->input->post('tracking_number', true));
+        if (!in_array($status, ['NEW', 'PROCESSING', 'SHIPPED', 'READY', 'COMPLETED'], true) || mb_strlen($tracking) > 100) {
+            $this->json_error('Status atau nomor resi tidak valid.', 422); return;
+        }
+        $order = $this->db->where('id', $id)->get('shop_roastery_order')->row_array();
+        if (!$order) { $this->json_error('Pesanan tidak ditemukan.', 404); return; }
+        if ($order['payment_status'] !== 'PAID') { $this->json_error('Pesanan hanya dapat diproses setelah pembayaran diterima.', 422); return; }
+        if ($status !== 'NEW' && empty($order['stock_posted_at'])) { $this->json_error('Pencatatan stok pesanan masih diproses. Coba lagi atau hubungi admin Finance.', 422); return; }
+        if (($status === 'SHIPPED' && $order['fulfillment'] !== 'DELIVERY') || ($status === 'READY' && $order['fulfillment'] !== 'PICKUP')) {
+            $this->json_error('Status tidak sesuai metode pengiriman.', 422); return;
+        }
+        if ($status === 'SHIPPED' && $tracking === '') { $this->json_error('Isi nomor resi untuk pesanan yang dikirim.', 422); return; }
+        $this->db->where('id', $id)->where('payment_status', 'PAID')->update('shop_roastery_order', ['fulfillment_status' => $status, 'tracking_number' => $tracking !== '' ? $tracking : null]);
+        $this->json_ok(['message' => 'Status pesanan berhasil disimpan.']);
+    }
+
+    public function rajaongkir_save(): void
+    {
+        if (!$this->is_superadmin()) { $this->json_error('Akses ditolak.', 403); return; }
+        $this->require_permission(self::PAGE_CODE, 'edit');
+        if (!$this->require_landing_mutation()) return;
+        $this->load->library('Rajaongkir_config');
+        try {
+            Rajaongkir_config::save([
+                'api_key' => $this->input->post('api_key', false),
+                'origin_id' => $this->input->post('origin_id', true),
+                'origin_label' => $this->input->post('origin_label', true),
+                'couriers' => $this->input->post('couriers', true) ?: [],
+            ]);
+            $this->session->set_flashdata('success', 'Pengaturan RajaOngkir berhasil disimpan.');
+        } catch (RuntimeException $error) {
+            $this->session->set_flashdata('error', $error->getMessage());
+        } catch (Throwable $error) {
+            log_message('error', 'RajaOngkir settings update failed.');
+            $this->session->set_flashdata('error', 'Pengaturan RajaOngkir belum dapat disimpan.');
+        }
+        redirect('landing-page?tab=rajaongkir');
+    }
+
+    public function rajaongkir_search(): void
+    {
+        if (!$this->is_superadmin()) { $this->json_error('Akses ditolak.', 403); return; }
+        $this->require_permission(self::PAGE_CODE, 'edit');
+        if (!$this->require_landing_mutation()) return;
+        $this->load->library('Rajaongkir_config');
+        $this->output->set_header('Cache-Control: no-store');
+        try {
+            $this->json_ok(['results' => Rajaongkir_config::search((string)$this->input->post('query', true))]);
+        } catch (RuntimeException $error) {
+            $this->json_error($error->getMessage(), 422);
+        } catch (Throwable $error) {
+            log_message('error', 'RajaOngkir search failed.');
+            $this->json_error('Pencarian RajaOngkir belum dapat dilakukan.', 502);
+        }
     }
 
     private function _category_ids_from_post(string $field): string

@@ -427,8 +427,8 @@ whatsapp_mutation_csrf_check(
     'guard has no query, header, raw-body, Batch 37, or Batch 38 fallback'
 );
 whatsapp_mutation_csrf_check(
-    substr_count($controllerSource, '$this->require_wa_template_group_mutation_csrf()') === 7,
-    'scoped guard is called by exactly the seven template/group form mutation variants'
+    substr_count($controllerSource, '$this->require_wa_template_group_mutation_csrf()') === 8,
+    'scoped guard is called by exactly the eight template/group form mutation variants'
 );
 
 $reflection = new ReflectionClass(Whatsapp::class);
@@ -541,6 +541,7 @@ $mutationCases = [
     ['template', 'toggle', 17, 'edit', ['action', 'id', WHATSAPP_MUTATION_CSRF_FIELD]],
     ['template', 'delete', 17, 'delete', ['action', 'id', WHATSAPP_MUTATION_CSRF_FIELD]],
     ['group', 'save', 0, 'create', ['action', 'id', WHATSAPP_MUTATION_CSRF_FIELD]],
+    ['group', 'sync_bot_group', 0, 'create', ['action', WHATSAPP_MUTATION_CSRF_FIELD]],
     ['group', 'toggle', 17, 'edit', ['action', 'id', WHATSAPP_MUTATION_CSRF_FIELD]],
     ['group', 'delete', 17, 'delete', ['action', 'id', WHATSAPP_MUTATION_CSRF_FIELD]],
     ['group', 'send_group', 17, 'create', ['action', WHATSAPP_MUTATION_CSRF_FIELD]],
@@ -682,7 +683,7 @@ $groupFixture = [[
 $viewHarness = new WhatsappMutationCsrfViewHarness();
 $viewCases = [
     ['template', $templateViewPath, ['templates' => $templateFixture], ['save', 'toggle', 'delete']],
-    ['group', $groupViewPath, ['groups' => $groupFixture], ['save', 'toggle', 'delete', 'send_group']],
+    ['group', $groupViewPath, ['groups' => $groupFixture], ['save', 'sync_bot_group', 'toggle', 'delete', 'send_group']],
 ];
 foreach ($viewCases as [$area, $path, $fixtureData, $expectedActions]) {
     $writerHtml = $viewHarness->render($path, array_merge($fixtureData, [
@@ -738,5 +739,5 @@ if ($whatsappMutationCsrfFailures !== []) {
 
 echo '[PASS] WhatsApp template/group mutation CSRF smoke: '
     . $whatsappMutationCsrfChecks
-    . ' checks; seven scoped form mutations verified without DB/network/bootstrap.'
+    . ' checks; eight scoped form mutations verified without DB/network/bootstrap.'
     . PHP_EOL;

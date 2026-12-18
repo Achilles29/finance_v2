@@ -1,6 +1,6 @@
 # Index Dokumentasi - Finance
 
-Terakhir diperbarui: 2026-09-03
+Terakhir diperbarui: 2026-10-14
 
 Dokumentasi repo ini sekarang dibagi menjadi dua lapis:
 
@@ -8,6 +8,10 @@ Dokumentasi repo ini sekarang dibagi menjadi dua lapis:
 2. **dokumen program item-centric**
 
 Kalau mulai sesi baru atau pindah task, baca indeks ini dulu.
+
+## Panduan Integrasi Marketplace
+
+- [Pengajuan akses GrabFood dan penggunaan Audit Stok GrabFood](2026-10-14_panduan_pengajuan_integrasi_grabfood.md): persiapan merchant, contoh pesan ke Grab, pertanyaan akses API, dan langkah impor snapshot serta notifikasi.
 
 ## Bacaan Wajib
 
@@ -155,3 +159,8 @@ Kalau sedang buru-buru:
 
 1. baca [2026-06-07f_item_centric_runbook_short.md](2026-06-07f_item_centric_runbook_short.md)
 2. lalu buka [2026-06-07g_item_centric_hotspot_matrix.md](2026-06-07g_item_centric_hotspot_matrix.md)
+
+## Analisis Bisnis Bulanan
+
+- [Analisis Oktober 2026 dibanding September](2026-11-01_analisis_bisnis_oktober_2026.md): penjualan, produk, pembelian, pemakaian bahan, HPP, penyusutan, temuan audit, serta usulan kebijakan 30-60-90 hari.
+- [Metodologi dan lampiran Oktober 2026](analisis_oktober_2026/METODOLOGI.md): definisi sumber data, batasan, rekonsiliasi, dan petunjuk membangun ulang lampiran.

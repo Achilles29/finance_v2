@@ -76,6 +76,7 @@ $productDivisions = is_array($product_divisions ?? null) ? $product_divisions : 
               <th>Nama</th>
               <th>Tipe</th>
               <th class="text-end">Hasil 1x Produksi</th>
+              <th class="text-end">Stok Minimum</th>
               <th>Divisi</th>
               <th>Kategori</th>
               <th>UOM</th>
@@ -128,10 +129,10 @@ $productDivisions = is_array($product_divisions ?? null) ? $product_divisions : 
             </select>
           </div>
           <div class="col-md-6">
-            <select class="form-select" name="uom_id" required>
+            <select class="form-select" name="uom_id" id="component_uom_id" required>
               <option value="">UOM</option>
               <?php foreach ($uoms as $u): ?>
-                <option value="<?php echo (int)$u['id']; ?>"><?php echo html_escape((string)$u['name']); ?></option>
+                <option value="<?php echo (int)$u['id']; ?>" data-uom-code="<?php echo html_escape(strtoupper((string)$u['code'])); ?>"><?php echo html_escape((string)$u['name']); ?></option>
               <?php endforeach; ?>
             </select>
           </div>
@@ -157,6 +158,11 @@ $productDivisions = is_array($product_divisions ?? null) ? $product_divisions : 
             <label class="form-label mb-1 small text-muted">Hasil 1x Produksi</label>
             <input class="form-control" name="std_batch_qty" value="1" placeholder="1">
             <div class="form-text">Ini output resep dasar per 1 kali produksi, mis. 12 porsi / 500 gr / 2.000 ml.</div>
+          </div>
+          <div class="col-md-3">
+            <label class="form-label mb-1 small text-muted">Stok Minimum</label>
+            <input class="form-control" type="number" name="min_stock" min="0" step="0.0001" value="0" placeholder="0">
+            <div class="form-text">Dalam satuan component; 0 berarti hanya tandai saat stok habis.</div>
           </div>
           <div class="col-md-3"><label class="form-label mb-1 small text-muted">Process Loss %</label><input class="form-control" name="process_loss_percent" value="0" placeholder="0"></div>
           <div class="col-md-3"><label class="form-label mb-1 small text-muted">Shelf Life (hari)</label><input class="form-control" name="shelf_life_days" value="0" placeholder="0"></div>
@@ -275,6 +281,17 @@ function applyCategoryTypeFilter(keepCurrentSelection = true) {
   }
 }
 
+function applyPreparePortionMinimumDefault() {
+  if (form.querySelector('[name="id"]').value) return;
+  const type = (form.querySelector('[name="component_type"]').value || '').toUpperCase();
+  const uom = form.querySelector('[name="uom_id"]');
+  const uomCode = (uom?.selectedOptions?.[0]?.dataset?.uomCode || '').toUpperCase();
+  const minimum = form.querySelector('[name="min_stock"]');
+  if (type === 'PREPARE' && uomCode === 'PRS' && Number(minimum.value || 0) === 0) {
+    minimum.value = '10';
+  }
+}
+
 function renderRows(rows) {
   if (!rows.length) {
     tableBody.innerHTML = '';
@@ -287,6 +304,7 @@ function renderRows(rows) {
       <td>${escapeHtml(r.component_name)}</td>
       <td>${escapeHtml(r.component_type)}</td>
       <td class="text-end fw-semibold">${Number((r.std_batch_qty ?? r.yield_qty ?? 1) || 1).toLocaleString('id-ID', {minimumFractionDigits: 2, maximumFractionDigits: 2})} ${escapeHtml(r.uom_code || '-')}</td>
+      <td class="text-end">${Number(r.min_stock || 0).toLocaleString('id-ID', {maximumFractionDigits: 4})} ${escapeHtml(r.uom_code || '-')}</td>
       <td>${escapeHtml(r.division_name || '-')}</td>
       <td>${escapeHtml(r.category_name || '-')}</td>
       <td>${escapeHtml(r.uom_code || '-')}</td>
@@ -423,6 +441,7 @@ function openForCreate() {
   form.querySelector('[name="std_batch_qty"]').value = '1';
   form.querySelector('[name="process_loss_percent"]').value = '0';
   form.querySelector('[name="hpp_standard"]').value = '0';
+  form.querySelector('[name="min_stock"]').value = '0';
   form.querySelector('[name="shelf_life_days"]').value = '0';
   if (varModeSelect) varModeSelect.value = 'DEFAULT';
   const varPctInput = document.getElementById('variable_cost_percent_input');
@@ -449,6 +468,7 @@ async function openForEdit(id) {
   form.querySelector('[name="std_batch_qty"]').value = row.std_batch_qty || row.yield_qty || '1';
   form.querySelector('[name="process_loss_percent"]').value = row.process_loss_percent || '0';
   form.querySelector('[name="hpp_standard"]').value = row.hpp_standard || '0';
+  form.querySelector('[name="min_stock"]').value = row.min_stock || '0';
   form.querySelector('[name="shelf_life_days"]').value = row.shelf_life_days || '0';
   if (varModeSelect) varModeSelect.value = row.variable_cost_mode || 'DEFAULT';
   const varPctInput = document.getElementById('variable_cost_percent_input');
@@ -459,7 +479,11 @@ async function openForEdit(id) {
 }
 
 document.getElementById('btn-new').addEventListener('click', openForCreate);
-form.querySelector('[name="component_type"]').addEventListener('change', applyCategoryTypeFilter);
+form.querySelector('[name="component_type"]').addEventListener('change', () => {
+  applyCategoryTypeFilter();
+  applyPreparePortionMinimumDefault();
+});
+form.querySelector('[name="uom_id"]').addEventListener('change', applyPreparePortionMinimumDefault);
 document.getElementById('btn-save').addEventListener('click', async (event) => {
   const button = event.currentTarget;
   const payload = Object.fromEntries(new FormData(form).entries());
